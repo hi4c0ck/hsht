@@ -1,0 +1,8 @@
+// fixtures/valid/minimal.kdl — smallest valid Core document: meta only.
+hsht {
+    meta {
+        id "01900000-0001-7000-8000-000000000001"
+        type "hsht.core.entity@1"
+        name "Minimal"
+    }
+}

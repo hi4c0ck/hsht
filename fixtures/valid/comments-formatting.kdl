@@ -1,0 +1,6 @@
+// fixtures/valid/comments-formatting.kdl — comments and unusual formatting MUST survive lossless edit.
+/* block comment before root */
+hsht { meta { id "01900000-0005-7000-8000-000000000005"; type "hsht.core.entity@1"; name "Formatting" } // trailing comment
+    layers { member "01900000-0015-7000-8000-000000000015" role="primary" }
+    relationships { @ref id="01900000-0051-7000-8000-000000000051" target="01900000-0052-7000-9000-000000000052" }
+}

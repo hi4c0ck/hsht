@@ -1,0 +1,14 @@
+[package]
+name = "hsht-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "HSHT core: identity, binary container, KDL document model and validator"
+
+[dependencies]
+kdl.workspace = true
+blake3.workspace = true
+crc32c.workspace = true
+uuid.workspace = true
+serde.workspace = true

@@ -1,0 +1,14 @@
+// examples/nested/root.kdl
+hsht {
+    meta {
+        id "01900000-0211-7000-8000-000000000211"
+        type "hsht.core.entity@1"
+        name "Root"
+    }
+    layers {
+        member "01900000-0221-7000-9000-000000000221" role="primary"
+    }
+    relationships {
+        @sub id="01900000-0231-7000-8000-000000000231" target="urn:hsht:01900000-0212-7000-8000-000000000212" trigger="start" order=10
+    }
+}

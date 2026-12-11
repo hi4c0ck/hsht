@@ -1,0 +1,11 @@
+// examples/cross-project/B/target.kdl — source B: the node A references.
+hsht {
+    meta {
+        id "01900000-0321-7000-8000-000000000321"
+        type "hsht.core.entity@1"
+        name "B Target"
+    }
+    relationships {
+        @ref id="01900000-0341-7000-8000-000000000341" target="urn:hsht:01900000-0311-7000-8000-000000000311"
+    }
+}

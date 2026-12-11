@@ -1,0 +1,13 @@
+// fixtures/invalid/duplicate-singleton-property.kdl — INVALID: KDL allows duplicate
+// properties, HSHT Core forbids repeating a singleton (asset `uri` twice).
+// A validator MUST NOT silently take the last value.
+hsht {
+    meta {
+        id "01900000-0102-7000-8000-000000000102"
+        type "hsht.core.entity@1"
+        name "Duplicate Property"
+    }
+    assets {
+        asset "icon" uri="workspace://assets/a.png" uri="workspace://assets/b.png" media="image/png"
+    }
+}

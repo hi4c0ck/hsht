@@ -1,0 +1,15 @@
+// fixtures/valid/assets.kdl — assets section with all optional properties.
+hsht {
+    meta {
+        id "01900000-0006-7000-8000-000000000006"
+        type "hsht.core.entity@1"
+        name "With Assets"
+    }
+    assets {
+        asset "icon" uri="workspace://assets/icon.png" media="image/png" role="preview" size=12480
+        asset "manual" uri="cas:blake3:0000000000000000000000000000000000000000000000000000000000000000" media="application/pdf" role="documentation" size=2048
+    }
+    relationships {
+        @ref id="01900000-0061-7000-8000-000000000061" target="urn:hsht:01900000-0006-7000-8000-000000000006" select="asset:icon"
+    }
+}

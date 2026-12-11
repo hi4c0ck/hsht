@@ -1,0 +1,17 @@
+// fixtures/valid/nested.kdl — layers + a @sub chain to two other nodes.
+// Targets are well-formed; resolution is a separate concern (they may be UNRESOLVED).
+hsht {
+    meta {
+        id "01900000-0002-7000-8000-000000000002"
+        type "hsht.core.entity@1"
+        name "Nested Root"
+    }
+    layers {
+        member "01900000-0012-7000-9000-000000000012" role="primary"
+        member "01900000-0013-7000-a000-000000000013" role="secondary"
+    }
+    relationships {
+        @sub id="01900000-0022-7000-8000-000000000022" target="urn:hsht:01900000-0023-7000-8000-000000000023" trigger="start" order=10
+        @sub id="01900000-0024-7000-9000-000000000024" target="urn:hsht:01900000-0025-7000-b000-000000000025" trigger="start" order=20
+    }
+}

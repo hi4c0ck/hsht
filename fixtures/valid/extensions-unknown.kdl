@@ -1,0 +1,17 @@
+// fixtures/valid/extensions-unknown.kdl — unknown vendor extension: preserved, ignored by Core.
+hsht {
+    meta {
+        id "01900000-0004-7000-8000-000000000004"
+        type "hsht.core.entity@1"
+        name "With Extensions"
+    }
+    extensions {
+        vendor.example {
+            custom_field 123
+            label "keep-me"
+            nested {
+                flag #true
+            }
+        }
+    }
+}

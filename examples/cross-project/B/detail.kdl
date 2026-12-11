@@ -1,0 +1,8 @@
+// examples/cross-project/B/detail.kdl — source B: sub-node A also references.
+hsht {
+    meta {
+        id "01900000-0322-7000-a000-000000000322"
+        type "hsht.core.entity@1"
+        name "B Detail"
+    }
+}

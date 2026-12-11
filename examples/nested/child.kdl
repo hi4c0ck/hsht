@@ -1,0 +1,12 @@
+// examples/nested/child.kdl
+hsht {
+    meta {
+        id "01900000-0212-7000-8000-000000000212"
+        type "hsht.core.entity@1"
+        name "Child"
+    }
+    relationships {
+        @sub id="01900000-0241-7000-9000-000000000241" target="urn:hsht:01900000-0213-7000-a000-000000000213" trigger="start" order=10
+        @ref id="01900000-0242-7000-b000-000000000242" target="urn:hsht:01900000-0211-7000-8000-000000000211" select="port:main"
+    }
+}

@@ -1,0 +1,8 @@
+// examples/nested/grandchild.kdl
+hsht {
+    meta {
+        id "01900000-0213-7000-a000-000000000213"
+        type "hsht.core.entity@1"
+        name "Grandchild"
+    }
+}

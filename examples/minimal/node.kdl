@@ -1,0 +1,8 @@
+// examples/minimal/node.kdl — KDL body of a minimal .hsht document.
+hsht {
+    meta {
+        id "01900000-0201-7000-8000-000000000201"
+        type "hsht.core.entity@1"
+        name "Minimal"
+    }
+}

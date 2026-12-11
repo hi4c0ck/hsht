@@ -1,0 +1,14 @@
+// fixtures/invalid/duplicate-meta.kdl — INVALID: exactly one `meta` section is
+// allowed; two `meta` nodes are a Core validation error (HSHT-CORE §4.2).
+hsht {
+    meta {
+        id "01900000-0105-7000-8000-000000000105"
+        type "hsht.core.entity@1"
+        name "First"
+    }
+    meta {
+        id "01900000-0106-7000-8000-000000000106"
+        type "hsht.core.entity@1"
+        name "Second"
+    }
+}

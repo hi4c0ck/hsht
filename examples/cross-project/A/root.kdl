@@ -1,0 +1,12 @@
+// examples/cross-project/A/root.kdl — source A: references a node in source B by URN only.
+hsht {
+    meta {
+        id "01900000-0311-7000-8000-000000000311"
+        type "hsht.core.entity@1"
+        name "A Root"
+    }
+    relationships {
+        @ref id="01900000-0331-7000-8000-000000000331" target="urn:hsht:01900000-0321-7000-8000-000000000321" select="port:result"
+        @sub id="01900000-0332-7000-9000-000000000332" target="urn:hsht:01900000-0322-7000-a000-000000000322" trigger="start" order=10
+    }
+}

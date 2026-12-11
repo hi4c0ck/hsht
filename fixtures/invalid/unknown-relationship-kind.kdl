@@ -1,0 +1,12 @@
+// fixtures/invalid/unknown-relationship-kind.kdl — INVALID: `@link` is not a Core kind
+// (@sub/@ref/@pipe only). Unknown kind MUST be rejected, never dropped (HSHT-RELATIONSHIPS §5).
+hsht {
+    meta {
+        id "01900000-0103-7000-8000-000000000103"
+        type "hsht.core.entity@1"
+        name "Unknown Kind"
+    }
+    relationships {
+        @link id="01900000-0131-7000-8000-000000000131" target="urn:hsht:01900000-0141-7000-8000-000000000141"
+    }
+}

@@ -1,0 +1,9 @@
+// fixtures/invalid/bad-uuid.kdl — INVALID: meta.id is a syntactically valid UUID
+// but version nibble is `4`, not `7`. Core identity MUST be UUIDv7 (HSHT-CORE §2).
+hsht {
+    meta {
+        id "01900000-0104-4000-8000-000000000104"
+        type "hsht.core.entity@1"
+        name "Bad Uuid Version"
+    }
+}

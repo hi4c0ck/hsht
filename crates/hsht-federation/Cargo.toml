@@ -1,0 +1,16 @@
+[package]
+name = "hsht-federation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "HSHT federation: independent mounts over one virtual identity graph"
+
+[dependencies]
+hsht-core.workspace = true
+hsht-resolver.workspace = true
+hsht-graph.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+hsht-kdl.workspace = true

@@ -1,0 +1,22 @@
+[package]
+name = "hsht-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "HSHT command line interface"
+
+[[bin]]
+name = "hsht"
+path = "src/main.rs"
+
+[dependencies]
+hsht-core.workspace = true
+hsht-kdl.workspace = true
+hsht-graph.workspace = true
+hsht-resolver.workspace = true
+hsht-federation.workspace = true
+hsht-index.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,14 @@
+// fixtures/valid/parallel-edges-same-target.kdl — multigraph rule:
+// two @ref edges plus one @pipe edge to the SAME target; all three MUST survive.
+hsht {
+    meta {
+        id "01900000-0003-7000-8000-000000000003"
+        type "hsht.core.entity@1"
+        name "Parallel Edges"
+    }
+    relationships {
+        @ref id="01900000-0031-7000-8000-000000000031" target="urn:hsht:01900000-0041-7000-8000-000000000041"
+        @ref id="01900000-0032-7000-9000-000000000032" target="urn:hsht:01900000-0041-7000-8000-000000000041" select="port:result"
+        @pipe id="01900000-0033-7000-a000-000000000033" target="urn:hsht:01900000-0041-7000-8000-000000000041" event="changed"
+    }
+}

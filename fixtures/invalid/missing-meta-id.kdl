@@ -1,0 +1,7 @@
+// fixtures/invalid/missing-meta-id.kdl — INVALID: meta.id is required (HSHT-CORE §4.1).
+hsht {
+    meta {
+        type "hsht.core.entity@1"
+        name "No Id"
+    }
+}

@@ -1,0 +1,10 @@
+/target/
+/target-*/
+/.hsht-cache/
+.hsht-cache/
+**/*.hsht
+!examples/**/*.hsht
+*.tmp
+.DS_Store
+.idea/
+.vscode/

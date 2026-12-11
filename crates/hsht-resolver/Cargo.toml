@@ -1,0 +1,13 @@
+[package]
+name = "hsht-resolver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "HSHT resolver: URN/CAS/locator addressing and local filesystem NodeSource"
+
+[dependencies]
+hsht-core.workspace = true
+hsht-kdl.workspace = true
+hsht-graph.workspace = true
+serde.workspace = true
