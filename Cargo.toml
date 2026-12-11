@@ -12,18 +12,18 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.95"
 
 [workspace.dependencies]
-hsht-core = { path = "crates/hsht-core", version = "0.1.0" }
-hsht-kdl = { path = "crates/hsht-kdl", version = "0.1.0" }
-hsht-graph = { path = "crates/hsht-graph", version = "0.1.0" }
-hsht-resolver = { path = "crates/hsht-resolver", version = "0.1.0" }
-hsht-federation = { path = "crates/hsht-federation", version = "0.1.0" }
-hsht-index = { path = "crates/hsht-index", version = "0.1.0" }
+hsht-core = { path = "crates/hsht-core", version = "0.2.0" }
+hsht-kdl = { path = "crates/hsht-kdl", version = "0.2.0" }
+hsht-graph = { path = "crates/hsht-graph", version = "0.2.0" }
+hsht-resolver = { path = "crates/hsht-resolver", version = "0.2.0" }
+hsht-federation = { path = "crates/hsht-federation", version = "0.2.0" }
+hsht-index = { path = "crates/hsht-index", version = "0.2.0" }
 kdl = "6.7.1"
 blake3 = "1"
 crc32c = "0.6"

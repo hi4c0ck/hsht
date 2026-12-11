@@ -350,6 +350,9 @@ fn extract_relationships(node: &KdlNode) -> Result<Vec<Relationship>> {
                 "{ctx} target is not a valid hsht URN/UUID: {target_s}"
             ))
         })?;
+        if !target.is_v7() {
+            return Err(err(format!("{ctx} target must be UUIDv7: {target_s}")));
+        }
         out.push(Relationship {
             id,
             kind,
@@ -528,6 +531,15 @@ pub fn preview_from(v: &ValidatedDocument) -> Preview {
     p.asset_count = u16::try_from(v.assets.len()).unwrap_or(u16::MAX);
     p.relationship_count = u16::try_from(v.relationships.len()).unwrap_or(u16::MAX);
     p
+}
+
+/// Header layer routing fingerprint convention: derived from the FIRST
+/// declared layer member, or 0 when the document declares no layers.
+pub fn primary_layer_fingerprint(v: &ValidatedDocument) -> u64 {
+    match v.layers.first() {
+        Some(m) => hsht_core::LayerFingerprint::derive(&m.id).0,
+        None => 0,
+    }
 }
 
 #[cfg(test)]

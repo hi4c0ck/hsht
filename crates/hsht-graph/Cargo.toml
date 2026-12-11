@@ -9,3 +9,6 @@ description = "HSHT directed multigraph: CSR snapshot, reverse index, delta over
 [dependencies]
 hsht-core.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

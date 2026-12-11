@@ -77,6 +77,24 @@ impl Federation {
         removed
     }
 
+    /// Rescan every mount's source tree (files may have appeared, changed,
+    /// or vanished since construction/last scan) and rebuild the graph.
+    pub fn rescan(&mut self) -> hsht_core::Result<()> {
+        for m in &mut self.mounts {
+            m.source.rescan()?;
+        }
+        self.rebuild_graph();
+        Ok(())
+    }
+
+    /// Resolve by BLAKE3-256 content digest (CAS address) across all mounts.
+    pub fn resolve_content(&self, digest: &[u8; 32]) -> Vec<NodeHandle> {
+        self.mounts
+            .iter()
+            .flat_map(|m| m.source.find_by_content(digest))
+            .collect()
+    }
+
     pub fn mounts(&self) -> &[Mount] {
         &self.mounts
     }

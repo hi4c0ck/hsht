@@ -9,7 +9,7 @@ use hsht_core::{
 use hsht_federation::{Federation, Mount};
 use hsht_graph::{Direction, TraversalOptions};
 use hsht_index::{Index, default_cache_dir};
-use hsht_kdl::{CoreDocument, minimal_document, preview_from};
+use hsht_kdl::{CoreDocument, minimal_document, preview_from, primary_layer_fingerprint};
 use hsht_resolver::LocalSource;
 use serde::Serialize;
 use serde_json::json;
@@ -288,7 +288,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 core.to_body_string().into_bytes(),
                 preview_from(&v),
                 NodeFingerprint::derive(&v.id).0,
-                0,
+                primary_layer_fingerprint(&v),
             );
             if let Some(parent) = out.parent() {
                 if !parent.as_os_str().is_empty() {
@@ -489,6 +489,13 @@ fn validate_file(path: &Path) -> Result<hsht_kdl::ValidatedDocument> {
         return Err(hsht_core::Error::InvalidBody(format!(
             "header node fingerprint does not match meta.id {} (routing hint mismatch)",
             v.id
+        )));
+    }
+    let expect_layer = primary_layer_fingerprint(&v);
+    if doc.header.layer_fingerprint != expect_layer {
+        return Err(hsht_core::Error::InvalidBody(format!(
+            "header layer fingerprint mismatch: expected {expect_layer:#x} (first declared layer or 0), got {:#x}",
+            doc.header.layer_fingerprint
         )));
     }
     Ok(v)
