@@ -13,6 +13,15 @@ See `spec/` for the seven normative documents and `wiki/` for the full
 living documentation (format rationale, BLAKE3 methodology, engine,
 resolver/federation, benchmarks, measured performance).
 
+> **Crate version ≠ format version.** The `0.2.0` above is the Rust
+> workspace (semver) version. The header carries the **format** version
+> (major/minor bytes at `0x04`/`0x05`, currently `1.0`) — a separate
+> axis. Format 1.0 is frozen for the whole 0.x crate line: compat tests
+> (`crates/hsht-core/tests/format_compat.rs`) pin the exact byte layout,
+> the version-acceptance matrix, and byte-identical round-trips of
+> committed `.hsht` files, so a future crate bump (0.2 → 0.3) cannot
+> silently change the schema.
+
 ## Binary format — the `.hsht` container, byte by byte
 
 A `.hsht` file is a fixed **96-byte prefix** + a UTF-8 **KDL 2.0** body.
