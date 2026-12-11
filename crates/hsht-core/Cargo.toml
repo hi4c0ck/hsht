@@ -3,6 +3,8 @@ name = "hsht-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 description = "HSHT core: identity, binary container, KDL document model and validator"
 

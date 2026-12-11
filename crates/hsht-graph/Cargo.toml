@@ -3,6 +3,8 @@ name = "hsht-graph"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 description = "HSHT directed multigraph: CSR snapshot, reverse index, delta overlay, traversal"
 

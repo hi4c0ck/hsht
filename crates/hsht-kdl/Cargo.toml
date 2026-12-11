@@ -3,6 +3,8 @@ name = "hsht-kdl"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 description = "HSHT KDL 2.0 document model: lossless parsing, Core extraction and validation"
 

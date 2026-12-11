@@ -40,10 +40,10 @@ fn parse_root() -> PathBuf {
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
-        if args[i] == "--root" {
-            if let Some(v) = args.get(i + 1) {
-                return PathBuf::from(v);
-            }
+        if args[i] == "--root"
+            && let Some(v) = args.get(i + 1)
+        {
+            return PathBuf::from(v);
         }
         if let Some(v) = args[i].strip_prefix("--root=") {
             return PathBuf::from(v);
@@ -59,13 +59,12 @@ fn federation(root: &PathBuf) -> Result<Federation, String> {
     let mut fed = Federation::new();
     fed.add_mount(Mount::new("main", "main", root).map_err(|e| e.to_string())?);
     let mounts_file = default_cache_dir(root).join("mounts.json");
-    if let Ok(bytes) = std::fs::read(&mounts_file) {
-        if let Ok(mounts) = serde_json::from_slice::<Vec<(String, PathBuf)>>(&bytes) {
-            for (id, path) in mounts {
-                if id != "main" {
-                    let _ =
-                        fed.add_mount(Mount::new(id.clone(), id, path).map_err(|e| e.to_string())?);
-                }
+    if let Ok(bytes) = std::fs::read(&mounts_file)
+        && let Ok(mounts) = serde_json::from_slice::<Vec<(String, PathBuf)>>(&bytes)
+    {
+        for (id, path) in mounts {
+            if id != "main" {
+                fed.add_mount(Mount::new(id.clone(), id, path).map_err(|e| e.to_string())?);
             }
         }
     }

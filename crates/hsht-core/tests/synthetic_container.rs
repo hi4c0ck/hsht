@@ -94,7 +94,7 @@ fn synthetic_container_1500_docs() {
             NodeFingerprint::derive(&ids[idx]).0,
             "node fingerprint mismatch for {path:?}"
         );
-        assert_eq!(header.body_len > 0, true);
+        assert!(header.body_len > 0);
         assert_eq!(preview.slug(), names[idx], "slug mismatch for {path:?}");
         assert_eq!(header.preview_len, 32);
     }

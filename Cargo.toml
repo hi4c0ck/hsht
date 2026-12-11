@@ -16,6 +16,8 @@ version = "0.2.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.95"
+repository = "https://github.com/hi4c0ck/hsht"
+homepage = "https://github.com/hi4c0ck/hsht"
 
 [workspace.dependencies]
 hsht-core = { path = "crates/hsht-core", version = "0.2.0" }

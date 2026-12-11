@@ -27,7 +27,7 @@ impl Address {
         if let Some(digest) = t.strip_prefix("cas:blake3:") {
             return Ok(Self::Content(parse_hex_digest(digest)?));
         }
-        if t.starts_with("urn:hsht:") || UuidLooksLike::new(t) {
+        if t.starts_with("urn:hsht:") || looks_like_uuid(t) {
             return Ok(Self::Identity(parse_node_urn(t)?));
         }
         if let Some((scheme, rest)) = t.split_once("://") {
@@ -40,11 +40,8 @@ impl Address {
     }
 }
 
-struct UuidLooksLike;
-impl UuidLooksLike {
-    fn new(t: &str) -> bool {
-        t.len() == 36 && t.as_bytes().get(8) == Some(&b'-')
-    }
+fn looks_like_uuid(t: &str) -> bool {
+    t.len() == 36 && t.as_bytes().get(8) == Some(&b'-')
 }
 
 // ---------------------------------------------------------------- source

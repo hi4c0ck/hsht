@@ -178,10 +178,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 NodeFingerprint::derive(&id).0,
                 0,
             );
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent)?;
-                }
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
             }
             doc.write_file_atomic(&path)?;
             emit(
@@ -290,10 +290,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 NodeFingerprint::derive(&v.id).0,
                 primary_layer_fingerprint(&v),
             );
-            if let Some(parent) = out.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent)?;
-                }
+            if let Some(parent) = out.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
             }
             doc.write_file_atomic(&out)?;
             emit(

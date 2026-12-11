@@ -189,7 +189,7 @@ mod tests {
     use super::*;
     use hsht_core::{HshtDocument, NodeFingerprint, Relationship, RelationshipKind};
     use hsht_kdl::{minimal_document, preview_from, render_document};
-    use hsht_resolver::NodeSourceSync as _;
+
     use std::path::PathBuf;
     use std::str::FromStr;
 

@@ -198,13 +198,13 @@ fn prop_values<'a>(node: &'a KdlNode, key: &str) -> Vec<&'a KdlValue> {
 fn check_dup_props(node: &KdlNode, ctx: &str) -> Result<()> {
     let mut seen: HashSet<&str> = HashSet::new();
     for e in node.entries() {
-        if let Some(n) = e.name() {
-            if !seen.insert(n.value()) {
-                return Err(err(format!(
-                    "duplicate property `{}` on {ctx} (Core properties are singletons)",
-                    n.value()
-                )));
-            }
+        if let Some(n) = e.name()
+            && !seen.insert(n.value())
+        {
+            return Err(err(format!(
+                "duplicate property `{}` on {ctx} (Core properties are singletons)",
+                n.value()
+            )));
         }
     }
     Ok(())
