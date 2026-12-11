@@ -1,13 +1,17 @@
 # HSHT
 
+[![CI](https://github.com/hi4c0ck/hsht/actions/workflows/ci.yml/badge.svg)](https://github.com/hi4c0ck/hsht/actions/workflows/ci.yml)
+
 HSHT is a document format and navigation engine for directed multigraphs of
 nodes: a binary container (64-byte header + 32-byte preview) wrapping a
 human-editable **KDL 2.0** body, stable **UUIDv7** identity, BLAKE3 routing
 and content fingerprints, and relationships (`@sub` / `@ref` / `@pipe`) that
 can cross files and whole projects without merging their files.
 
-Status: **v0.1.0.** Format is 1.0.
-See `spec/` for the seven normative documents.
+Status: **v0.2.0.** Format is 1.0.
+See `spec/` for the seven normative documents and `wiki/` for the full
+living documentation (format rationale, BLAKE3 methodology, engine,
+resolver/federation, benchmarks, measured performance).
 
 ## Layers
 
