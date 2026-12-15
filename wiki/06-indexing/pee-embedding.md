@@ -35,3 +35,7 @@ Stage 1 реализации дизайна из [сравнения с GraphRAG
 - Retention = ровно 2 файла (current + prev) и fallback при битом current. Полная многопоколенческая публикация с удержанием для читателей — общий roadmap-пункт индекса (аудит §7.1.1).
 - Маршрутизация внутри одного индекса; через маунты веса не определены (решение отложено, аудит §7.2).
 - Нет evaluation harness в стиле BenchmarkQED: метрик качества retrieved context пока нет, только механика маршрутизации.
+
+## Сравнение с другими подходами (бенч)
+
+`crates/hsht-pwe/examples/routing_compare.rs` сравнивает на синтетическом корпусе с ground truth по построению: flat vector top-k, статичный BFS, pee без обучения (C) и pee после cold-path обучения в двух режимах (D+ positive-only, D± on-policy с фидбэком). Замеры и честный разбор — [`benchmarks/results-routing-compare-0.2.0.md`](../../../benchmarks/results-routing-compare-0.2.0.md). Главный вывод: маршрутизация без обучения (C) бьёт flat по R/P и латентности, а обучение в текущей калибровке (α=0.10, λ=0.01) **вредит** — коллапсирует в majority-аттрактор даже с on-policy фидбэком; до перес калибровки и exploration-бонуса дефолт — uniform priors.
