@@ -16,7 +16,8 @@ independently of the format version.
   search, and pairwise-tournament margin/uncertainty flags. Exploration
   bonuses are materialized at publish (hot path stays free of
   transcendentals and divisions); relevance sharpness uses a 1024-entry
-  exp LUT. `HashEmbedder` is a deterministic lexical stub behind the
+  exp LUT. Default pour delta=0.05 (bench-calibrated; see
+  `benchmarks/results-routing-compare-0.2.0.md` addendum 4). `HashEmbedder` is a deterministic lexical stub behind the
   `Embedder` trait (mechanics only; real models plug in later). Entirely a
   sidecar overlay under `.hsht-cache/pwe/` — zero changes to format 1.0.
 - CLI: `hsht route <urn> "<query>"`, `hsht pwe record`, `hsht pwe apply`;

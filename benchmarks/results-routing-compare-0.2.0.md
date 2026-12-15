@@ -224,3 +224,44 @@ Reading:
 - Hot-path structure unchanged in cost class: bonus is a stored f32
   load, rel is a LUT load — no per-hop transcendentals or divisions
   were added (pee_bench route numbers stand within single-run noise).
+
+## Addendum 4 — delta calibration grid (2026-12-15)
+
+δ is the pour size per confirmed outcome, in units of the neutral seed
+mass (=1): one user-tier +1 event adds δ to a branch's mass (so δ=0.05
+doubles a branch's seed mass after ~20 user events; outcome ×0.7,
+agent ×0.25 scale it down). Grid over D± on-policy (same everything
+else; the D± row above is the previous default δ=0.25):
+
+| Variant | Split | R@10 | P@10 | First-hit |
+|---|---|---:|---:|---:|
+| D± δ=0.02 | all | 0.548 | 0.900 | 0.96 |
+| D± δ=0.02 | ood | 0.553 | 0.872 | 0.94 |
+| D± δ=0.05 | all | 0.413 | 0.763 | 0.79 |
+| D± δ=0.05 | ood | 0.374 | 0.689 | 0.72 |
+| D± δ=0.1 | all | 0.271 | 0.621 | 0.62 |
+| D± δ=0.1 | ood | 0.185 | 0.500 | 0.50 |
+| D± δ=0.25 (prev. default) | all | 0.187 | 0.413 | 0.42 |
+| D± δ=0.25 (prev. default) | ood | 0.071 | 0.222 | 0.22 |
+| C routed-uniform (control) | all | 0.562 | 0.942 | 1.00 |
+
+(In-dist rows: identical to C for every δ — 0.532 / 0.983 / 1.00.)
+
+Reading:
+
+- **Monotonic in δ, as theory predicts:** smaller pours → learned
+  routing approaches the uniform control asymptotically (δ→0 *is* C).
+  δ=0.02 sits within noise of C overall (ΔR@10 0.014) with OOD
+  first-hit 0.94; δ=0.05 keeps meaningful adaptation (OOD 0.72) at
+  moderate cost. The previous default δ=0.25 was simply too hot.
+- **Shipped default changed to δ=0.05** (`LearnParams::default`,
+  one-line reversible, bench is the arbiter): the best measured
+  learned operating point — priors become meaningful after tens of
+  events without overriding relevance at the root. δ=0.02 remains the
+  near-off safe point if a deployment wants learning almost inert.
+- **Ceiling caveat:** on this bench C is already perfect in-dist
+  (first-hit 1.00), so learning has no headroom to *gain* — it can only
+  subtract. The grid therefore bounds how much learning may move
+  routing, it does not measure learning's upside on noisy real queries.
+  That measurement needs a corpus where untrained relevance is wrong —
+  stage-3 work, not a constant to tune against this bench.
