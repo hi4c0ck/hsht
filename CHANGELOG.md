@@ -17,7 +17,9 @@ independently of the format version.
   bonuses are materialized at publish (hot path stays free of
   transcendentals and divisions); relevance sharpness uses a 1024-entry
   exp LUT. Default pour delta=0.02 (bench-calibrated grid incl. poison
-  corpus; see `benchmarks/results-routing-compare-0.2.0.md`). `HashEmbedder` is a deterministic lexical stub behind the
+  corpus; see `benchmarks/results-routing-compare-0.2.0.md`).  Traffic regulator (burst winsorize + asymmetric hot-branch shed,
+  default on) bounds spam floods at apply time; see addendum 7.
+  `HashEmbedder` is a deterministic lexical stub behind the
   `Embedder` trait (mechanics only; real models plug in later). Entirely a
   sidecar overlay under `.hsht-cache/pwe/` — zero changes to format 1.0.
 - CLI: `hsht route <urn> "<query>"`, `hsht pwe record`, `hsht pwe apply`;

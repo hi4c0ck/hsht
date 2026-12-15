@@ -347,3 +347,57 @@ binding constraint at scale is the cold-path publish wall, not route
 latency (pee_bench rerun same day: 4.9 ms route avg @101k nodes,
 apply dominated by serialization). Presentation-ready headline
 numbers are collected in `benchmarks/presentation-summary.md`.
+
+## Addendum 7 — traffic regulator, burst/spam, long-horizon dynamics (2026-12-15)
+
+Stage-3 design questions (saturation at scale, node overload, traffic
+spikes) measured directly. The cold path gained a passive-reactive
+*traffic regulator* (apply-time only, hot path untouched; default on,
+`LearnParams.regulator`): per-hop pours in one apply batch are
+winsorized past `burst_cap` (effective pours grow as cap + sqrt(excess)),
+and a branch taking >`hot_share` of its row's batch sheds `hot_shed` of
+its excess mass above seed — asymmetric: distrusted branches (m < seed)
+are never rehabilitated by the regulator.
+
+**Burst bench** (`burst_bench`, flooded branch = pipe; δ=0.02):
+
+| Scenario | Regulator off | Regulator on |
+|---|---:|---:|
+| agent drip ×4000 (apply/25) | p=0.600 | p=0.571 |
+| agent burst ×4000 (apply/500) | p=0.600 | p=0.510 |
+| user burst ×500 (one apply) | p=0.749 | p=0.539 |
+
+Unregulated finals match the analytic forgetting-fuse ceilings exactly
+(agent m\*=1.5 → 0.60; user m\*=3 → 0.75): the curve does not collapse to
+1.0 under flood. (Series wall 200 s for 17k records — record recounts
+the whole events file per record; see log-growth note below.)
+
+**Long-horizon dynamics** (`dynamics_sim`, pure mass math, 300k row
+events, quality flip at midpoint):
+
+| δ | λ | Recovery (events) | Top-share end | Best p end |
+|---|---|---:|---:|---:|
+| 0.02 | 0.01 | 94 | 0.263 | 0.591 |
+| 0.02 | 0.03 | 40 | 0.252 | 0.533 |
+| 0.05 | 0.01 | 93 | 0.279 | 0.690 |
+| 0.05 | 0.03 | 40 | 0.262 | 0.577 |
+
+Steady state is equilibria, not drift: masses bounded at any horizon,
+no monopoly (top share ~0.26), λ sets adaptation speed, δ sets height.
+
+**Regulator interaction with routing quality** (re-runs):
+
+- Clean corpus: D±@δ=0.02 and D+ reach exact C parity (0.562/0.942/1.00,
+  previously 0.548/0.900/0.96) — shed prevents biased-stream saturation
+  at the root hop. δ=0.05 improves (0.506 vs 0.413), δ=0.1 (0.371 vs 0.271).
+- Poison: D± δ=0.02 recovery unchanged (0.514/0.942/1.00) — asymmetric
+  shed preserves distrust learning. **Oracle D+ regresses** (first-hit
+  0.92 → 0.42): shed neutralizes exactly its positive-only biased
+  stream. Production events are on-policy (agent/user outcomes), so
+  this is a bench-construct tradeoff, recorded honestly.
+
+**Log growth (the million-scale wall):** `record_event` recounts the
+whole events file for seq assignment — O(n) per record, O(n²) total
+(17k records = 200 s in the burst bench). Weights/snapshot are
+time-bounded; the events log is not. Persisting seq + log compaction
+is the mandatory next infrastructure item (see deferred list).
