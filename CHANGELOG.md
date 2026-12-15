@@ -18,7 +18,9 @@ independently of the format version.
   transcendentals and divisions); relevance sharpness uses a 1024-entry
   exp LUT. Default pour delta=0.02 (bench-calibrated grid incl. poison
   corpus; see `benchmarks/results-routing-compare-0.2.0.md`).  Traffic regulator (burst winsorize + asymmetric hot-branch shed,
-  default on) bounds spam floods at apply time; see addendum 7.
+  default on)  bounds spam floods at apply time; see addendum 7. Event seq is an
+  in-memory counter; applied events compact into an append-only archive
+  at apply (record no longer re-reads the log).
   `HashEmbedder` is a deterministic lexical stub behind the
   `Embedder` trait (mechanics only; real models plug in later). Entirely a
   sidecar overlay under `.hsht-cache/pwe/` — zero changes to format 1.0.

@@ -401,3 +401,24 @@ whole events file for seq assignment — O(n) per record, O(n²) total
 (17k records = 200 s in the burst bench). Weights/snapshot are
 time-bounded; the events log is not. Persisting seq + log compaction
 is the mandatory next infrastructure item (see deferred list).
+
+## Addendum 8 — events-log compaction (2026-12-15)
+
+The O(n²) record path is fixed (architecture, not bench artifact —
+`record_event` re-read the whole log per call to assign seq):
+
+- seq now comes from an in-memory counter (`PweStore.next_seq`),
+  recomputed once at open as max(snapshot watermark, hot-log tail)+1.
+  Recording is O(1) appends at any log size.
+- At apply (after publish), applied events move to an append-only
+  archive (`events.archive.jsonl` — audit trail for provenance/replay)
+  and the hot log truncates to events past the watermark. Crash
+  between publish and compaction is idempotent (watermark filter
+  re-skips; next apply compacts again).
+
+Verification: burst bench 200 s → 29 s with **bit-identical** quality
+numbers (0.600/0.571/0.510/0.749/0.539); routing_compare A/B rows
+unchanged; full test suite 9/9 incl. new compaction test (hot log
+empty after apply, archive holds applied events, seq monotonic across
+compaction). Remaining archive retention policy (segment rotation) is
+the deferred follow-up.
