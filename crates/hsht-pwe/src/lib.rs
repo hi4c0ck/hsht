@@ -10,9 +10,11 @@
 //!   (digests, weights, events, generations, routing) are real and tested;
 //!   semantic quality requires a real embedding model behind the same
 //!   [`Embedder`] trait.
-//! - Digests cover a node's own text (catalog name + type). Subtree
-//!   aggregates, the normative profile crate and cross-mount routing are
-//!   later stages (see `wiki/10-roadmap/graphrag-zero-comparison.md` §7).
+//! - Digests are subtree aggregates: a node's vector sums its own text
+//!   embedding with all `@sub` descendants' (root-hop contrast needs the
+//!   content *under* a category, not just its label). The normative
+//!   profile crate and cross-mount routing are later stages
+//!   (see `wiki/10-roadmap/graphrag-zero-comparison.md` §7).
 //!
 //! Design decisions baked in from the 2026-12-15 audit
 //! (`wiki/10-roadmap/graphrag-zero-comparison.md` §7.1):
@@ -143,9 +145,12 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 
 // ------------------------------------------------------------------- types
 
-/// One node's content digest: embedding of (catalog name + type), keyed by
-/// the node's BLAKE3 content fingerprint. Routing hint, never identity —
-/// identity stays the UUIDv7 in the document.
+/// One node's subtree digest: `vec` is the (unnormalized) sum of the node's
+/// own text embedding and all `@sub` descendants' sums — cosine similarity
+/// normalizes magnitude away. `content_key` is the recursive subtree key
+/// (BLAKE3 over own fingerprint + sorted child keys), so any content change
+/// anywhere below invalidates exactly the changed chain. Routing hint,
+/// never identity — identity stays the UUIDv7 in the document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DigestEntry {
     pub content_key: String,
@@ -423,10 +428,10 @@ impl PweStore {
         self.seed_prior = squash(learn.seed_mass);
     }
 
-    /// (Re)compute digests for nodes whose catalog content fingerprint or
-    /// embedding model changed (and prune digests of vanished nodes).
-    /// Publishes a new generation iff anything changed. Returns the number
-    /// of recomputed digests.
+    /// (Re)compute subtree-aggregate digests. Only subtrees whose recursive
+    /// content key or embedding model changed are re-embedded (changed
+    /// chains only); vanished nodes are pruned. Publishes iff anything
+    /// changed. Returns the number of recomputed digests.
     pub fn refresh_digests(&mut self, index: &Index, embedder: &dyn Embedder) -> Result<usize> {
         let model = embedder.model_id().to_string();
         let live: BTreeSet<String> = index
@@ -436,25 +441,47 @@ impl PweStore {
             .map(|n| n.id.to_string())
             .collect();
         self.snapshot.digests.retain(|k, _| live.contains(k));
-        let mut changed = 0usize;
-        for n in &index.catalog.nodes {
-            let key = n.id.to_string();
-            let stale = match self.snapshot.digests.get(&key) {
+        let by_id: BTreeMap<String, &CatalogNode> = index
+            .catalog
+            .nodes
+            .iter()
+            .map(|n| (n.id.to_string(), n))
+            .collect();
+        let mut memo: BTreeMap<String, (String, Vec<f32>)> = BTreeMap::new();
+        let mut visiting: BTreeSet<String> = BTreeSet::new();
+        let mut pending: Vec<(String, DigestEntry)> = Vec::new();
+        let mut ids: Vec<String> = live.iter().cloned().collect();
+        ids.sort();
+        for id in &ids {
+            let node = by_id[id].id;
+            let (key, sum) = subtree_digest(
+                node,
+                &index.graph,
+                &by_id,
+                embedder,
+                &self.snapshot.digests,
+                &model,
+                &mut memo,
+                &mut visiting,
+            );
+            let stale = match self.snapshot.digests.get(id) {
                 None => true,
-                Some(d) => d.model != model || d.content_key != n.content_fingerprint,
+                Some(d) => d.model != model || d.content_key != key,
             };
             if stale {
-                let text = digest_text(n);
-                self.snapshot.digests.insert(
-                    key,
+                pending.push((
+                    id.clone(),
                     DigestEntry {
-                        content_key: n.content_fingerprint.clone(),
+                        content_key: key,
                         model: model.clone(),
-                        vec: embedder.embed(&text),
+                        vec: sum,
                     },
-                );
-                changed += 1;
+                ));
             }
+        }
+        let changed = pending.len();
+        for (id, entry) in pending {
+            self.snapshot.digests.insert(id, entry);
         }
         if changed > 0 {
             self.snapshot.generation += 1;
@@ -470,7 +497,7 @@ impl PweStore {
     /// `disc = sim(q, digest_c) − mean_siblings(sim)` (discriminative
     /// relevance — near a root, absolute sims are all similar; the
     /// *contrast* between siblings is the routing signal), `prior` is the
-    /// locally-normalized learned table (uniform when unseen), and
+    /// edge's squashed trust mass (seed prior when unseen), and
     /// `multiplier` comes from sidecar expectation rules. The search is a
     /// per-depth beam (never compares paths of different depths directly);
     /// the winner is picked by geometric-mean hop score. If every child is
@@ -805,6 +832,87 @@ fn children_of(graph: &Graph, node: NodeId, kinds: &[RelationshipKind]) -> Vec<N
         }
     }
     out
+}
+
+/// Recursive subtree key: blake3("hsht-pwe-subtree.v1" ‖ own_fp ‖ child keys).
+fn subtree_hash(own_fp: &str, child_keys: &[String]) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"hsht-pwe-subtree.v1");
+    h.update(own_fp.as_bytes());
+    for k in child_keys {
+        h.update(b",");
+        h.update(k.as_bytes());
+    }
+    h.finalize()
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn own_embed(
+    node: NodeId,
+    by_id: &BTreeMap<String, &CatalogNode>,
+    embedder: &dyn Embedder,
+) -> Vec<f32> {
+    match by_id.get(&node.to_string()) {
+        Some(n) => embedder.embed(&digest_text(n)),
+        None => vec![0.0; embedder.dim()],
+    }
+}
+
+/// (subtree_key, subtree_sum) for `node`, memoized per refresh pass.
+/// Stored sums are reused when the key still matches (no re-embed of the
+/// subtree); only changed chains pay embedding cost. `@sub` cycles break
+/// deterministically at the cycled node's own-text contribution.
+#[allow(clippy::too_many_arguments)]
+fn subtree_digest(
+    node: NodeId,
+    graph: &Graph,
+    by_id: &BTreeMap<String, &CatalogNode>,
+    embedder: &dyn Embedder,
+    digests: &BTreeMap<String, DigestEntry>,
+    model: &str,
+    memo: &mut BTreeMap<String, (String, Vec<f32>)>,
+    visiting: &mut BTreeSet<String>,
+) -> (String, Vec<f32>) {
+    let id = node.to_string();
+    if let Some(hit) = memo.get(&id) {
+        return hit.clone();
+    }
+    let own_fp = by_id
+        .get(&id)
+        .map(|n| n.content_fingerprint.as_str())
+        .unwrap_or("");
+    if visiting.contains(&id) {
+        return (subtree_hash(own_fp, &[]), own_embed(node, by_id, embedder));
+    }
+    visiting.insert(id.clone());
+    let mut children = children_of(graph, node, &[RelationshipKind::Sub]);
+    children.sort_by_key(|c| c.to_urn());
+    let mut child_keys = Vec::with_capacity(children.len());
+    let mut child_sums = Vec::with_capacity(children.len());
+    for c in &children {
+        let (ck, csum) = subtree_digest(*c, graph, by_id, embedder, digests, model, memo, visiting);
+        child_keys.push(ck);
+        child_sums.push(csum);
+    }
+    visiting.remove(&id);
+    let key = subtree_hash(own_fp, &child_keys);
+    let sum = match digests.get(&id) {
+        Some(d) if d.model == model && d.content_key == key => d.vec.clone(),
+        _ => {
+            let mut s = own_embed(node, by_id, embedder);
+            for cs in &child_sums {
+                for (a, b) in s.iter_mut().zip(cs.iter()) {
+                    *a += *b;
+                }
+            }
+            s
+        }
+    };
+    memo.insert(id, (key.clone(), sum.clone()));
+    (key, sum)
 }
 
 fn digest_text(n: &CatalogNode) -> String {
