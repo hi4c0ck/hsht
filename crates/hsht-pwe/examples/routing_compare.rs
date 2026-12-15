@@ -81,7 +81,7 @@ struct Corpus {
     items: BTreeMap<NodeId, (NodeId, BTreeSet<String>)>,
 }
 
-fn build_corpus(depth: usize, poison: bool) -> Corpus {
+fn build_corpus(depth: usize, poison: bool, categories: usize, per_category: usize) -> Corpus {
     let mut rng = Lcg(42);
     let root = NodeId::new_v7();
     let node = |id: NodeId, name: &str, fp: String| CatalogNode {
@@ -95,9 +95,9 @@ fn build_corpus(depth: usize, poison: bool) -> Corpus {
     // Level widths below the top categories (items at the last level);
     // depth 2 preserves the original corpus texts/draw order exactly.
     let widths: &[usize] = match depth {
-        3 => &[4, 15],
+        3 => &[4, (per_category / 4).max(1)],
         4 => &[3, 3, 7],
-        _ => &[PER_CATEGORY],
+        _ => &[per_category],
     };
     let mut nodes = vec![node(root, "assets", "fp-root".to_string())];
     let mut all_ids = vec![root];
@@ -105,7 +105,7 @@ fn build_corpus(depth: usize, poison: bool) -> Corpus {
     let mut root_rels = Vec::new();
     let mut cat_theme = BTreeMap::new();
     let mut items: BTreeMap<NodeId, (NodeId, BTreeSet<String>)> = BTreeMap::new();
-    for ci in 0..CATEGORIES {
+    for ci in 0..categories {
         let cat = NodeId::new_v7();
         let theme = THEMES
             .get(ci)
@@ -635,7 +635,19 @@ fn main() {
         .and_then(|i| args.get(i + 1))
         .and_then(|s| s.parse().ok())
         .unwrap_or(2);
-    let corpus = build_corpus(depth, poison);
+    let categories: usize = args
+        .iter()
+        .position(|a| a == "--categories")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(CATEGORIES);
+    let per_category: usize = args
+        .iter()
+        .position(|a| a == "--per-category")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(PER_CATEGORY);
+    let corpus = build_corpus(depth, poison, categories, per_category);
     let emb = HashEmbedder::default();
     let queries = eval_queries();
 
@@ -746,7 +758,8 @@ fn main() {
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
-                "k": K, "depth": depth, "poison": poison,
+                "k": K, "depth": depth, "poison": poison, "categories": categories,
+                "per_category": per_category,
                 "rows": rows,
                 "generations": {
                     "C": base.generation(),
@@ -758,7 +771,7 @@ fn main() {
         );
     } else {
         println!(
-            "routing compare (K={K}, depth={depth}, poison={poison}, synthetic ground truth, HashEmbedder stub)"
+            "routing compare (K={K}, depth={depth}, cats={categories}, per={per_category}, poison={poison}, synthetic ground truth, HashEmbedder stub)"
         );
         println!(
             "{:<18} {:>8} {:>5} {:>7} {:>7} {:>10} {:>9}",
