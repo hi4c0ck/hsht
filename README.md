@@ -108,6 +108,7 @@ rationale and BLAKE3/CRC32C/UUIDv7 methodology: [`wiki/02-format/`](wiki/02-form
 | Index | `crates/hsht-index` | Persistent cache, incremental indexing |
 | CLI | `crates/hsht-cli` | Human interface; `--json` on every command |
 | MCP | `crates/hsht-mcp` | Agent interface over the same core APIs (STDIO, minimal JSON-RPC) |
+| Learned routing | `crates/hsht-pwe` | Pee embedding: per-node content digests + cold-path learned weights; `hsht route` / `hsht_route` (stage 1: stub embedder, see benchmarks) |
 
 All crates are implemented and `cargo test --workspace` is green.
 
@@ -136,6 +137,9 @@ re-identifiable nodes, integrity, cross-project federation) is HSHT's core. The 
 GZ-style semantic layer on an authored graph (vector cache keyed by NodeId, layer-based budget
 allocation, `extensions` payload, no format 1.0 change) — is sketched in the full review:
 [`wiki/10-roadmap/graphrag-zero-comparison.md`](wiki/10-roadmap/graphrag-zero-comparison.md).
+Stage-1 implementation shipped as `crates/hsht-pwe` (sidecar overlay, zero format changes;
+measured mechanics + the honest JSON-snapshot scale wall in
+[`benchmarks/results-pwe-0.2.0.md`](benchmarks/results-pwe-0.2.0.md)).
 
 ## Quickstart
 

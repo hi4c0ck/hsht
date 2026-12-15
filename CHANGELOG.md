@@ -5,6 +5,23 @@ policy in `wiki/10-roadmap/deferred-and-versioning.md`: the file format
 stays at 1.0 until a breaking format change; crate versions move
 independently of the format version.
 
+## [Unreleased]
+
+### Added
+- `hsht-pwe` crate (pee embedding, stage 1): per-node content digests keyed
+  by NodeId + BLAKE3 content fingerprint, locally-normalized learned weights
+  over `@sub` children, tiered cold-path events (user > outcome > agent) with
+  forgetting, generation-pinned routing with discriminative relevance and a
+  beam search. `HashEmbedder` is a deterministic lexical stub behind the
+  `Embedder` trait (mechanics only; real models plug in later). Entirely a
+  sidecar overlay under `.hsht-cache/pwe/` — zero changes to format 1.0.
+- CLI: `hsht route <urn> "<query>"`, `hsht pwe record`, `hsht pwe apply`;
+  MCP tool `hsht_route`.
+- Bench: `crates/hsht-pwe/examples/pee_bench.rs` +
+  `benchmarks/results-pwe-0.2.0.md` — measured mechanics (hot path fine at
+  100k nodes) and the honestly recorded JSON-snapshot scale wall (349 MB at
+  100k nodes; binary snapshot format deferred with the SQLite item).
+
 ## [0.2.0] — 2026-12-12
 
 Hardening, synthetic suites, measured performance, and the wiki.
