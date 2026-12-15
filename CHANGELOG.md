@@ -13,7 +13,10 @@ independently of the format version.
   with a saturating squash (no sibling normalization; fat nodes meaningful),
   tiered cold-path events (user > outcome > agent) with forgetting toward
   the seed, generation-pinned routing with discriminative relevance, a beam
-  search, and pairwise-tournament margin/uncertainty flags. `HashEmbedder` is a deterministic lexical stub behind the
+  search, and pairwise-tournament margin/uncertainty flags. Exploration
+  bonuses are materialized at publish (hot path stays free of
+  transcendentals and divisions); relevance sharpness uses a 1024-entry
+  exp LUT. `HashEmbedder` is a deterministic lexical stub behind the
   `Embedder` trait (mechanics only; real models plug in later). Entirely a
   sidecar overlay under `.hsht-cache/pwe/` — zero changes to format 1.0.
 - CLI: `hsht route <urn> "<query>"`, `hsht pwe record`, `hsht pwe apply`;

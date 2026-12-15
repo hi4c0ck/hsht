@@ -179,3 +179,48 @@ Reading:
   scoring-formula decision); (3) seed-mass calibration. Default remains
   uniform priors (C) until a learned variant beats C overall *and*
   holds OOD.
+
+## Addendum 3 — exploration bonus + rel sharpness (2026-12-15)
+
+Levers (1) and (2) landed together (per design review):
+
+- **Exploration bonus**: per-edge `explore/(1+samples)` materialized at
+  publish time (cold path); hot routing multiplies the score by
+  `(1+bonus)`. Unseen edges carry the max bonus, so a rare branch can
+  win a hop on relevance against a saturated sibling prior — structural,
+  not a tuned constant; no pair strangles the rest forever.
+- **Rel sharpness**: `exp(2·disc)` instead of `1+disc`, via a 1024-entry
+  LUT built once — hot path does table loads and multiplies only (no
+  libm transcendentals, no per-hop division). Seed mass stays 1.0
+  (p=0.5) by design decision — not calibrated.
+
+Re-run (same corpus/queries/seeds; C/A/B decisions unchanged by
+construction — uniform bonus/prior):
+
+| Approach | Split | R@10 | P@10 | First-hit |
+|---|---|---:|---:|---:|
+| C routed-uniform | all | 0.562 | 0.942 | 1.00 |
+| D+ routed-pos | all | 0.344 | 0.646 | 0.67 |
+| D+ routed-pos | ood | 0.281 | 0.533 | 0.56 |
+| D± routed-onpolicy | all | 0.187 | 0.413 | 0.42 |
+| D± routed-onpolicy | ood | 0.071 | 0.222 | 0.22 |
+| D± δ=0.05 | all | 0.413 | 0.763 | 0.79 |
+| D± δ=0.05 | ood | 0.374 | 0.689 | 0.72 |
+
+(In-dist rows for all D variants: 0.532 / 0.983 / 1.00 — identical to C.)
+
+Reading:
+
+- **OOD is no longer zero.** Exploration + sharpness together let rare
+  themes win the root hop against a saturated prior. Best learned variant
+  (D±, δ=0.05) recovers OOD to first-hit 0.72 / R@10 0.374 (C: 1.00 /
+  0.572) and overall to R@10 0.413 — still below C overall, so the
+  shipped default remains uniform priors until calibration closes the gap.
+- **Gentle δ now helps** (previously neutral-to-negative): under feedback,
+  smaller pours preserve relevance's say at the root. Calibration
+  direction for stage 3: δ grid {0.02, 0.05, 0.1} on this bench —
+  recorded as direction, not a tuned conclusion (n=24 queries, stub
+  embedder, single synthetic corpus).
+- Hot-path structure unchanged in cost class: bonus is a stored f32
+  load, rel is a LUT load — no per-hop transcendentals or divisions
+  were added (pee_bench route numbers stand within single-run noise).
