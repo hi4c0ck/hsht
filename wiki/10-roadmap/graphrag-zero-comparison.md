@@ -263,6 +263,17 @@ design's actual claim.
 
 **Settled (stable, safe to build plugins against):** format 1.0 frozen and untouched by
 this design (§7.4); the static model is the authoritative floor and the learned layer is
-an optional, deletable overlay. **Open by design (not blockers for plugin work):** the
-four §7.1 decisions — E tiering (first to pin: it decides whether the learned layer ever
+an optional, deletable overlay. **Open by design (not blockers for plugin work):** the four §7.1 decisions — E tiering (first to pin: it decides whether the learned layer ever
 learns something real), profile ownership, generation retention, scoring repair.
+
+**Correction (same day, pre-implementation of stage 1.5):** the
+local-normalization semantics credited in §7.3 ("sound in principle") was
+superseded by the project owner's design review: per-edge **independent
+trust masses** with a saturating Möbius squash (`p = m/(1+m)`, precomputed
+at publish), no sibling normalization (fat nodes are meaningful), additive
+tiered pours, and pairwise-tournament margin/uncertainty flags. The
+first compare-bench collapse was an artifact of the sum-to-1 semantics;
+under corrected semantics in-distribution routing fully recovers while
+OOD remains bound by root-hop relevance contrast (measured). See
+`wiki/06-indexing/pee-embedding.md` and the addendum in
+`benchmarks/results-routing-compare-0.2.0.md`.

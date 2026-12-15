@@ -93,3 +93,50 @@ Reproduce:
 cargo run --release -p hsht-pwe --example routing_compare
 cargo run --release -p hsht-pwe --example routing_compare -- --json
 ```
+
+## Addendum — corrected weight semantics (2026-12-15)
+
+After the first compare run, the weight semantics were corrected per design
+review: sum-to-1 local renormalization removed — per-edge **independent
+trust masses** with Möbius squash `p = m/(1+m)` precomputed at publish,
+additive tier-scaled pours, forgetting toward the seed mass, plus
+pairwise-tournament margin/uncertainty flags on hops. Re-run (same corpus,
+queries, seeds; quality metrics deterministic, latencies single-run):
+
+| Approach | Split | R@10 | P@10 | First-hit |
+|---|---|---:|---:|---:|
+| C routed-uniform | all | 0.562 | 0.942 | 1.00 |
+| D+ routed-pos | all | 0.133 | 0.246 | 0.25 |
+| D+ routed-pos | in-dist | 0.532 | 0.983 | 1.00 |
+| D+ routed-pos | ood | 0.000 | 0.000 | 0.00 |
+| D± routed-onpolicy | all | 0.133 | 0.246 | 0.25 |
+| D± routed-onpolicy | in-dist | 0.532 | 0.983 | 1.00 |
+| D± routed-onpolicy | ood | 0.000 | 0.000 | 0.00 |
+| D± δ=0.05 | all | 0.098 | 0.204 | 0.21 |
+| D± δ=0.05 | in-dist | 0.393 | 0.817 | 0.83 |
+| D± δ=0.05 | ood | 0.000 | 0.000 | 0.00 |
+
+(A/B rows unchanged; C unchanged by construction — seed prior is uniform.)
+
+Reading:
+
+- **In-distribution fully recovered.** D in-dist now equals C exactly:
+  removing the zero-sum normalization removed the self-inflicted collapse
+  on trained themes. Overall first-hit doubled (0.12 → 0.25).
+- **OOD remains 0.00 in every learned regime — including gentle
+  δ=0.05** (which is if anything worse in-dist; one of six queries flips —
+  small-n granularity). Mechanism, measured: at the root hop the
+  discriminative relevance contrast is only ~1.26× (category digests are
+  tiny texts — the theme token diluted by shared type tokens), while a
+  saturated prior holds ~1.7–1.9× advantage (p→0.87–0.97 vs seed 0.5).
+  Prior beats relevance at the root, so every OOD query descends into the
+  majority category. δ cannot fix this (δ→0 is just "off"); the binding
+  constraint is root-hop relevance strength.
+- **Stage-2 levers, in order:** subtree-aggregate digests (category digest
+  from its items — directly targets root contrast, audit §7.1.4);
+  exploration bonus for low-sample branches (samples counters exist);
+  seed-mass/δ calibration. Until subtree digests land, learned priors stay
+  gated: shipped default remains uniform-prior routing (C).
+- Correction to the main reading above: "the safe default is C" stands,
+  but now for the relevance-contrast reason. The first-run collapse was
+  an artifact of the (now removed) sum-to-1 semantics.

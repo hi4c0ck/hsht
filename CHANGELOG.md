@@ -9,10 +9,11 @@ independently of the format version.
 
 ### Added
 - `hsht-pwe` crate (pee embedding, stage 1): per-node content digests keyed
-  by NodeId + BLAKE3 content fingerprint, locally-normalized learned weights
-  over `@sub` children, tiered cold-path events (user > outcome > agent) with
-  forgetting, generation-pinned routing with discriminative relevance and a
-  beam search. `HashEmbedder` is a deterministic lexical stub behind the
+  by NodeId + BLAKE3 content fingerprint, independent per-edge trust masses
+  with a saturating squash (no sibling normalization; fat nodes meaningful),
+  tiered cold-path events (user > outcome > agent) with forgetting toward
+  the seed, generation-pinned routing with discriminative relevance, a beam
+  search, and pairwise-tournament margin/uncertainty flags. `HashEmbedder` is a deterministic lexical stub behind the
   `Embedder` trait (mechanics only; real models plug in later). Entirely a
   sidecar overlay under `.hsht-cache/pwe/` — zero changes to format 1.0.
 - CLI: `hsht route <urn> "<query>"`, `hsht pwe record`, `hsht pwe apply`;
