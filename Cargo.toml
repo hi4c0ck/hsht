@@ -9,6 +9,7 @@ members = [
     "crates/hsht-index",
     "crates/hsht-cli",
     "crates/hsht-mcp",
+    "crates/hsht-pwe",
 ]
 
 [workspace.package]
@@ -26,6 +27,7 @@ hsht-graph = { path = "crates/hsht-graph", version = "0.2.0" }
 hsht-resolver = { path = "crates/hsht-resolver", version = "0.2.0" }
 hsht-federation = { path = "crates/hsht-federation", version = "0.2.0" }
 hsht-index = { path = "crates/hsht-index", version = "0.2.0" }
+hsht-pwe = { path = "crates/hsht-pwe", version = "0.2.0" }
 kdl = "6.7.1"
 blake3 = "1"
 crc32c = "0.6"

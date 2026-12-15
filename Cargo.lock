@@ -229,6 +229,7 @@ dependencies = [
  "hsht-graph",
  "hsht-index",
  "hsht-kdl",
+ "hsht-pwe",
  "hsht-resolver",
  "serde",
  "serde_json",
@@ -297,7 +298,20 @@ dependencies = [
  "hsht-graph",
  "hsht-index",
  "hsht-kdl",
+ "hsht-pwe",
  "hsht-resolver",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hsht-pwe"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "hsht-core",
+ "hsht-graph",
+ "hsht-index",
  "serde",
  "serde_json",
 ]

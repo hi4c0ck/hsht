@@ -10,6 +10,7 @@ use hsht_federation::{Federation, Mount};
 use hsht_graph::{Direction, TraversalOptions};
 use hsht_index::{Index, default_cache_dir};
 use hsht_kdl::{CoreDocument, minimal_document, preview_from, primary_layer_fingerprint};
+use hsht_pwe::{EvalSource, HashEmbedder, PweStore, RouteEventDraft, RouteOptions};
 use hsht_resolver::LocalSource;
 use serde::Serialize;
 use serde_json::json;
@@ -78,6 +79,22 @@ enum Cmd {
         #[arg(long, default_value = ".")]
         root: PathBuf,
     },
+    /// Learned routing (pee embedding): route a goal query through @sub edges
+    Route {
+        urn: String,
+        query: String,
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        #[arg(long, default_value = "6")]
+        depth: u32,
+        #[arg(long, default_value = "2")]
+        beam: usize,
+    },
+    /// Pee-embedding sidecar commands (events + cold-path apply)
+    Pwe {
+        #[command(subcommand)]
+        action: PweCmd,
+    },
 }
 
 #[derive(Subcommand)]
@@ -130,6 +147,28 @@ enum MountCmd {
         root: PathBuf,
     },
     List {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum PweCmd {
+    /// Append one evaluation event (single hop, cold-path input)
+    Record {
+        from: String,
+        to: String,
+        #[arg(long, default_value = "1.0")]
+        eval: f64,
+        #[arg(long, default_value = "user")]
+        source: String,
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+    /// Apply pending events (cold path): update weights, publish generation
+    Apply {
         #[arg(long, default_value = ".")]
         root: PathBuf,
     },
@@ -319,6 +358,76 @@ fn run(cli: Cli) -> Result<ExitCode> {
             );
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Route {
+            urn,
+            query,
+            root,
+            depth,
+            beam,
+        } => {
+            let id = parse_node_urn(&urn)?;
+            let cache = default_cache_dir(&root);
+            let idx = match Index::load(&cache) {
+                Ok(i) => i,
+                Err(_) => Index::build(&root, &cache)?,
+            };
+            let mut store = PweStore::open(&cache)?;
+            let emb = HashEmbedder::default();
+            store.refresh_digests(&idx, &emb)?;
+            let opts = RouteOptions {
+                depth,
+                beam,
+                ..Default::default()
+            };
+            let res = store.route(&idx.graph, id, &query, &emb, &opts);
+            let human = if res.unmatched {
+                format!("no match from {} for \"{query}\"", id.to_urn())
+            } else {
+                format!(
+                    "{} (score {:.4}, generation {})",
+                    res.path.join(" -> "),
+                    res.path_score,
+                    res.generation
+                )
+            };
+            emit(j, &res, human);
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Pwe { action } => match action {
+            PweCmd::Record {
+                from,
+                to,
+                eval,
+                source,
+                query,
+                root,
+            } => {
+                let cache = default_cache_dir(&root);
+                let mut store = PweStore::open(&cache)?;
+                let seq = store.record_event(RouteEventDraft {
+                    query,
+                    hops: vec![(parse_node_urn(&from)?, parse_node_urn(&to)?)],
+                    eval,
+                    source: EvalSource::parse(&source)?,
+                })?;
+                emit(j, &json!({"seq": seq}), format!("recorded event seq={seq}"));
+                Ok(ExitCode::SUCCESS)
+            }
+            PweCmd::Apply { root } => {
+                let cache = default_cache_dir(&root);
+                let mut store = PweStore::open(&cache)?;
+                let rep = store.apply_pending()?;
+                emit(
+                    j,
+                    &rep,
+                    format!(
+                        "applied {} event(s), generation {} (skipped {})",
+                        rep.applied, rep.generation, rep.skipped
+                    ),
+                );
+                Ok(ExitCode::SUCCESS)
+            }
+        },
         Cmd::Index { action } => match action {
             IndexCmd::Build { root } => {
                 let idx = Index::build(&root, default_cache_dir(&root))?;

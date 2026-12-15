@@ -1,0 +1,1118 @@
+//! HSHT learned routing layer ("pee embedding"), stage 1.
+//!
+//! A deletable sidecar over the static model: per-node content digests and
+//! per-node local weight tables, learned on the cold path from events and read
+//! on the hot path by [`PweStore::route`]. Documents are never modified;
+//! wiping `.hsht-cache/pwe/` returns the pure static model.
+//!
+//! Honest scope of this stage:
+//! - [`HashEmbedder`] is a deterministic lexical placeholder — the mechanics
+//!   (digests, weights, events, generations, routing) are real and tested;
+//!   semantic quality requires a real embedding model behind the same
+//!   [`Embedder`] trait.
+//! - Digests cover a node's own text (catalog name + type). Subtree
+//!   aggregates, the normative profile crate and cross-mount routing are
+//!   later stages (see `wiki/10-roadmap/graphrag-zero-comparison.md` §7).
+//!
+//! Design decisions baked in from the 2026-12-15 audit
+//! (`wiki/10-roadmap/graphrag-zero-comparison.md` §7.1):
+//! - generation-numbered snapshots with previous-generation retention
+//!   (routes pin one generation; load falls back to the previous file);
+//! - evaluation tiers (user > outcome > agent) with per-tier learning rates;
+//! - discriminative relevance + per-depth beam (no cross-depth bias);
+//! - an explicit no-match stop instead of wandering on stale priors;
+//! - no document changes at all in the minimal variant: seeds are uniform
+//!   and expectation multipliers live in a sidecar config file.
+
+use hsht_core::{Error, NodeId, RelationshipKind, Result};
+use hsht_graph::Graph;
+use hsht_index::{CatalogNode, Index};
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Subdirectory of the index cache holding all pwe state.
+pub const PWE_DIR: &str = "pwe";
+/// Current-generation snapshot file.
+pub const WEIGHTS_FILE: &str = "weights.json";
+/// Previous-generation snapshot (retained on publish; load fallback).
+pub const WEIGHTS_PREV_FILE: &str = "weights.prev.json";
+/// Append-only event log (cold-path input).
+pub const EVENTS_FILE: &str = "events.jsonl";
+/// Optional hand-editable expectation/multiplier config.
+pub const EXPECTATIONS_FILE: &str = "expectations.json";
+
+/// Base learning rate of the multiplicative cold-path update.
+pub const ALPHA_BASE: f64 = 0.10;
+/// Forgetting pull toward the uniform seed, per applied hop.
+pub const FORGETTING_LAMBDA: f64 = 0.01;
+/// Weight floor: a child never reaches exactly zero (exploration stays alive).
+pub const WEIGHT_FLOOR: f64 = 1e-6;
+/// A hop counts as "saturated" once it has at least this many applied samples.
+pub const SATURATION_SAMPLES: u64 = 3;
+
+// ---------------------------------------------------------------- embedder
+
+/// Content embedding provider. Implementations must return L2-normalized
+/// vectors (or the zero vector for empty input); [`cosine`] tolerates both.
+pub trait Embedder: Send + Sync {
+    /// Stable identifier stored alongside every digest (model pin).
+    fn model_id(&self) -> &str;
+    /// Vector dimension.
+    fn dim(&self) -> usize;
+    /// Embed one text payload.
+    fn embed(&self, text: &str) -> Vec<f32>;
+}
+
+/// Tokenize for embedding/matching: lowercase, split on non-alphanumeric.
+/// Token (not substring) matching is deliberate — "prod" must not fire
+/// inside "product".
+pub fn tokenize(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_lowercase())
+        .collect()
+}
+
+/// Deterministic lexical placeholder embedder: hashed bag-of-tokens into
+/// `dim` buckets, L2-normalized. Same text ⇒ same vector, always (no model
+/// files, no network) — suitable for mechanics tests and plumbing demos.
+/// Semantic quality is *not* claimed; plug a real model in via [`Embedder`].
+#[derive(Clone, Debug)]
+pub struct HashEmbedder {
+    dim: usize,
+    model_id: String,
+}
+
+impl Default for HashEmbedder {
+    fn default() -> Self {
+        Self::new(256)
+    }
+}
+
+impl HashEmbedder {
+    pub fn new(dim: usize) -> Self {
+        assert!(dim > 0, "embedding dimension must be positive");
+        Self {
+            dim,
+            model_id: format!("hash-embedder/{dim}"),
+        }
+    }
+}
+
+impl Embedder for HashEmbedder {
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn dim(&self) -> usize {
+        self.dim
+    }
+
+    fn embed(&self, text: &str) -> Vec<f32> {
+        let mut v = vec![0f32; self.dim];
+        for tok in tokenize(text) {
+            let h = blake3::hash(tok.as_bytes());
+            let b = h.as_bytes();
+            let n = u64::from_le_bytes(b[0..8].try_into().expect("blake3 digest is 32 bytes"));
+            v[(n % self.dim as u64) as usize] += 1.0;
+        }
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if norm > 0.0 {
+            for x in &mut v {
+                *x /= norm;
+            }
+        }
+        v
+    }
+}
+
+/// Cosine similarity; zero vectors yield 0.0. Result clamped to [-1, 1].
+pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let mut dot = 0f32;
+    let mut na = 0f32;
+    let mut nb = 0f32;
+    for i in 0..a.len().min(b.len()) {
+        dot += a[i] * b[i];
+        na += a[i] * a[i];
+        nb += b[i] * b[i];
+    }
+    if na == 0.0 || nb == 0.0 {
+        return 0.0;
+    }
+    (dot / (na.sqrt() * nb.sqrt())).clamp(-1.0, 1.0)
+}
+
+// ------------------------------------------------------------------- types
+
+/// One node's content digest: embedding of (catalog name + type), keyed by
+/// the node's BLAKE3 content fingerprint. Routing hint, never identity —
+/// identity stays the UUIDv7 in the document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DigestEntry {
+    pub content_key: String,
+    pub model: String,
+    pub vec: Vec<f32>,
+}
+
+/// Where an evaluation signal came from. Tiers scale the learning rate:
+/// a self-confirming agent signal must move weights less than a human's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EvalSource {
+    /// Explicit user evaluation. Strongest signal.
+    User,
+    /// Downstream outcome (e.g. the picked asset was actually used).
+    Outcome,
+    /// The agent's own acceptance. Weakest — self-confirmation risk.
+    Agent,
+}
+
+impl EvalSource {
+    /// Learning-rate scale for this tier (relative to [`ALPHA_BASE`]).
+    pub fn alpha_scale(&self) -> f64 {
+        match self {
+            EvalSource::User => 1.0,
+            EvalSource::Outcome => 0.7,
+            EvalSource::Agent => 0.25,
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "user" => Ok(EvalSource::User),
+            "outcome" => Ok(EvalSource::Outcome),
+            "agent" => Ok(EvalSource::Agent),
+            other => Err(Error::InvalidBody(format!(
+                "unknown eval source: {other} (user|outcome|agent)"
+            ))),
+        }
+    }
+}
+
+/// One cold-path event: a route that was taken and how it was evaluated.
+/// `hops` are (from, to) bare-UUID pairs in path order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RouteEvent {
+    pub seq: u64,
+    pub ts_ms: i64,
+    pub query: String,
+    pub hops: Vec<(String, String)>,
+    /// Evaluation in [-1, 1]: +1 good, -1 bad.
+    pub eval: f64,
+    pub source: EvalSource,
+}
+
+/// Caller-side event draft (seq/timestamp assigned by the store).
+#[derive(Clone, Debug)]
+pub struct RouteEventDraft {
+    pub query: String,
+    pub hops: Vec<(NodeId, NodeId)>,
+    pub eval: f64,
+    pub source: EvalSource,
+}
+
+/// Outcome of a cold-path apply run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ApplyReport {
+    pub applied: usize,
+    pub skipped: usize,
+    pub generation: u64,
+    pub applied_events: u64,
+}
+
+/// One hand-editable expectation rule: when the query contains `term` as a
+/// token, multiply the prior of edge node→child by `factor`. Sidecar config
+/// (stage 1 minimal variant — no document/profile involvement).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExpectationRule {
+    pub node: String,
+    pub term: String,
+    pub child: String,
+    pub factor: f64,
+}
+
+/// The published sidecar snapshot. Every publish bumps `generation`;
+/// `weights.json` holds the current generation, `weights.prev.json` the
+/// previous one (retained for crash fallback and in-flight readers).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WeightsSnapshot {
+    pub generation: u64,
+    /// NodeId (bare UUID) → digest.
+    pub digests: BTreeMap<String, DigestEntry>,
+    /// from-id → to-id → local prior weight (row locally normalized to Σ=1
+    /// after every applied event).
+    pub weights: BTreeMap<String, BTreeMap<String, f64>>,
+    /// "from->to" (bare UUIDs) → applied sample count.
+    pub samples: BTreeMap<String, u64>,
+    /// High-water mark of applied event seqs.
+    pub applied_events: u64,
+}
+
+/// Routing knobs. Defaults: follow `@sub` edges, depth 6, beam 2,
+/// no-match epsilon 0.02 against the best child similarity.
+#[derive(Clone, Debug)]
+pub struct RouteOptions {
+    pub depth: u32,
+    pub beam: usize,
+    pub kinds: Vec<RelationshipKind>,
+    pub no_match_eps: f32,
+}
+
+impl Default for RouteOptions {
+    fn default() -> Self {
+        Self {
+            depth: 6,
+            beam: 2,
+            kinds: vec![RelationshipKind::Sub],
+            no_match_eps: 0.02,
+        }
+    }
+}
+
+/// One scored hop of a chosen route.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HopScore {
+    pub from: String,
+    pub to: String,
+    pub prior: f64,
+    pub sim: f32,
+    pub disc: f32,
+    pub multiplier: f64,
+    pub score: f64,
+    pub samples: u64,
+}
+
+/// Result of a route query, pinned to the snapshot generation it read.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RouteResult {
+    pub start: String,
+    pub query: String,
+    pub generation: u64,
+    pub model: String,
+    /// URNs from start to terminal (inclusive).
+    pub path: Vec<String>,
+    pub hops: Vec<HopScore>,
+    /// Geometric mean of hop scores (depth-fair path quality).
+    pub path_score: f64,
+    /// False when evidence was incomplete (missing digests on the path,
+    /// or the path stopped at a no-match node).
+    pub complete: bool,
+    /// True when any hop on the path has fewer than
+    /// [`SATURATION_SAMPLES`] applied samples (still learning).
+    pub saturating: bool,
+    /// True when no child matched the query well enough to descend.
+    pub unmatched: bool,
+}
+
+// ------------------------------------------------------------------- store
+
+/// The pwe sidecar store: snapshot + expectations, rooted at
+/// `<cache_dir>/pwe/`. All state is derived — deleting the directory
+/// returns the pure static model (documents are never touched).
+#[derive(Debug)]
+pub struct PweStore {
+    dir: PathBuf,
+    snapshot: WeightsSnapshot,
+    expectations: Vec<ExpectationRule>,
+}
+
+impl PweStore {
+    /// Open (or lazily create) the store under `cache_dir`'s `pwe/`
+    /// subdirectory. Loads the current snapshot, falling back to the
+    /// previous generation if the current file is missing/corrupt.
+    pub fn open(cache_dir: &Path) -> Result<Self> {
+        let dir = cache_dir.join(PWE_DIR);
+        Ok(Self {
+            dir: dir.clone(),
+            snapshot: load_snapshot(&dir),
+            expectations: load_expectations(&dir),
+        })
+    }
+
+    /// Directory holding all pwe state.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Current snapshot generation.
+    pub fn generation(&self) -> u64 {
+        self.snapshot.generation
+    }
+
+    /// Read-only access to the current snapshot.
+    pub fn snapshot(&self) -> &WeightsSnapshot {
+        &self.snapshot
+    }
+
+    /// (Re)compute digests for nodes whose catalog content fingerprint or
+    /// embedding model changed (and prune digests of vanished nodes).
+    /// Publishes a new generation iff anything changed. Returns the number
+    /// of recomputed digests.
+    pub fn refresh_digests(&mut self, index: &Index, embedder: &dyn Embedder) -> Result<usize> {
+        let model = embedder.model_id().to_string();
+        let live: BTreeSet<String> = index
+            .catalog
+            .nodes
+            .iter()
+            .map(|n| n.id.to_string())
+            .collect();
+        self.snapshot.digests.retain(|k, _| live.contains(k));
+        let mut changed = 0usize;
+        for n in &index.catalog.nodes {
+            let key = n.id.to_string();
+            let stale = match self.snapshot.digests.get(&key) {
+                None => true,
+                Some(d) => d.model != model || d.content_key != n.content_fingerprint,
+            };
+            if stale {
+                let text = digest_text(n);
+                self.snapshot.digests.insert(
+                    key,
+                    DigestEntry {
+                        content_key: n.content_fingerprint.clone(),
+                        model: model.clone(),
+                        vec: embedder.embed(&text),
+                    },
+                );
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.snapshot.generation += 1;
+            self.publish()?;
+        }
+        Ok(changed)
+    }
+
+    /// Route a goal query from `start` following `opts.kinds` edges.
+    ///
+    /// Per hop, for each child c of node A:
+    /// `score = prior × (1 + disc) × multiplier`, where
+    /// `disc = sim(q, digest_c) − mean_siblings(sim)` (discriminative
+    /// relevance — near a root, absolute sims are all similar; the
+    /// *contrast* between siblings is the routing signal), `prior` is the
+    /// locally-normalized learned table (uniform when unseen), and
+    /// `multiplier` comes from sidecar expectation rules. The search is a
+    /// per-depth beam (never compares paths of different depths directly);
+    /// the winner is picked by geometric-mean hop score. If every child is
+    /// below `no_match_eps` similarity the branch stops as *unmatched*
+    /// instead of wandering on priors.
+    pub fn route(
+        &self,
+        graph: &Graph,
+        start: NodeId,
+        query: &str,
+        embedder: &dyn Embedder,
+        opts: &RouteOptions,
+    ) -> RouteResult {
+        let qvec = embedder.embed(query);
+        let qtokens: BTreeSet<String> = tokenize(query).into_iter().collect();
+        let empty_result = RouteResult {
+            start: start.to_urn(),
+            query: query.to_string(),
+            generation: self.snapshot.generation,
+            model: embedder.model_id().to_string(),
+            path: vec![start.to_urn()],
+            hops: Vec::new(),
+            path_score: 0.0,
+            complete: false,
+            saturating: false,
+            unmatched: true,
+        };
+        if qvec.iter().all(|x| *x == 0.0) {
+            return empty_result;
+        }
+        let beam = opts.beam.max(1);
+        let mut frontier = vec![BeamItem {
+            node: start,
+            hops: Vec::new(),
+            log_sum: 0.0,
+            missing_digest: false,
+        }];
+        let mut terminals: Vec<(BeamItem, bool)> = Vec::new();
+        for _ in 0..opts.depth {
+            let mut next: Vec<BeamItem> = Vec::new();
+            for item in frontier {
+                let children = children_of(graph, item.node, &opts.kinds);
+                if children.is_empty() {
+                    terminals.push((item, true));
+                    continue;
+                }
+                let mut sims: Vec<(NodeId, f32)> = Vec::with_capacity(children.len());
+                let mut missing = false;
+                for c in &children {
+                    match self.snapshot.digests.get(&c.to_string()) {
+                        Some(d) => sims.push((*c, cosine(&qvec, &d.vec))),
+                        None => {
+                            missing = true;
+                            sims.push((*c, 0.0));
+                        }
+                    }
+                }
+                let mean = sims.iter().map(|s| s.1).sum::<f32>() / sims.len() as f32;
+                let max_sim = sims.iter().map(|s| s.1).fold(f32::MIN, f32::max);
+                if max_sim < opts.no_match_eps {
+                    terminals.push((
+                        BeamItem {
+                            missing_digest: item.missing_digest || missing,
+                            ..item
+                        },
+                        false,
+                    ));
+                    continue;
+                }
+                let n = children.len() as f64;
+                let mut scored: Vec<(NodeId, HopScore)> = Vec::with_capacity(sims.len());
+                for (child, sim) in &sims {
+                    let disc = sim - mean;
+                    let prior = self.prior(item.node, *child, n);
+                    let mult = self.multiplier(item.node, *child, &qtokens);
+                    let score = prior * (1.0 + disc as f64) * mult;
+                    scored.push((
+                        *child,
+                        HopScore {
+                            from: item.node.to_urn(),
+                            to: child.to_urn(),
+                            prior,
+                            sim: *sim,
+                            disc,
+                            multiplier: mult,
+                            score,
+                            samples: self.samples(item.node, *child),
+                        },
+                    ));
+                }
+                // Deterministic: score desc, then child URN asc.
+                scored.sort_by(|a, b| {
+                    b.1.score
+                        .partial_cmp(&a.1.score)
+                        .unwrap_or(Ordering::Equal)
+                        .then_with(|| a.0.to_urn().cmp(&b.0.to_urn()))
+                });
+                for (child, hop) in scored.into_iter().take(beam) {
+                    let mut hops = item.hops.clone();
+                    let step = hop.score.max(1e-9).ln();
+                    hops.push(hop);
+                    next.push(BeamItem {
+                        node: child,
+                        hops,
+                        log_sum: item.log_sum + step,
+                        missing_digest: item.missing_digest || missing,
+                    });
+                }
+            }
+            frontier = next;
+            if frontier.is_empty() {
+                break;
+            }
+        }
+        for item in frontier {
+            terminals.push((item, true));
+        }
+        // Selection: natural terminals first; then geometric-mean score
+        // desc, longer path, lexicographic path URNs asc (deterministic).
+        let mut naturals: Vec<BeamItem> = Vec::new();
+        let mut stopped: Vec<BeamItem> = Vec::new();
+        for (item, natural) in terminals {
+            if natural {
+                naturals.push(item);
+            } else {
+                stopped.push(item);
+            }
+        }
+        let unmatched = naturals.is_empty();
+        let pool = if unmatched { stopped } else { naturals };
+        let winner = pool.into_iter().max_by(|a, b| {
+            geomean(a)
+                .partial_cmp(&geomean(b))
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| a.hops.len().cmp(&b.hops.len()))
+                .then_with(|| path_key(b).cmp(&path_key(a)))
+        });
+        let Some(w) = winner else {
+            return empty_result;
+        };
+        let mut path = vec![start.to_urn()];
+        for h in &w.hops {
+            path.push(h.to.clone());
+        }
+        RouteResult {
+            start: start.to_urn(),
+            query: query.to_string(),
+            generation: self.snapshot.generation,
+            model: embedder.model_id().to_string(),
+            path,
+            path_score: geomean(&w),
+            complete: !w.missing_digest && !unmatched,
+            saturating: w.hops.iter().any(|h| h.samples < SATURATION_SAMPLES),
+            unmatched,
+            hops: w.hops,
+        }
+    }
+
+    /// Append one event to the log. Returns its assigned seq.
+    /// Single-writer assumption (stage 1): seq = line count + 1.
+    pub fn record_event(&mut self, draft: RouteEventDraft) -> Result<u64> {
+        std::fs::create_dir_all(&self.dir)?;
+        let path = self.dir.join(EVENTS_FILE);
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let seq = existing.lines().filter(|l| !l.trim().is_empty()).count() as u64 + 1;
+        let ev = RouteEvent {
+            seq,
+            ts_ms: now_ms(),
+            query: draft.query,
+            hops: draft
+                .hops
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
+            eval: draft.eval.clamp(-1.0, 1.0),
+            source: draft.source,
+        };
+        let line = serde_json::to_string(&ev)
+            .map_err(|e| Error::InvalidBody(format!("event serializes: {e}")))?;
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        writeln!(f, "{line}")?;
+        Ok(seq)
+    }
+
+    /// Cold path: drain unapplied events in seq order, apply multiplicative
+    /// updates with forgetting toward the uniform seed, publish a new
+    /// generation (previous generation retained). No-op (no publish) when
+    /// nothing is pending.
+    pub fn apply_pending(&mut self) -> Result<ApplyReport> {
+        let (events, skipped) = read_events(&self.dir);
+        let watermark = self.snapshot.applied_events;
+        let pending: Vec<RouteEvent> = events.into_iter().filter(|e| e.seq > watermark).collect();
+        let mut applied = 0usize;
+        for ev in &pending {
+            for (from, to) in &ev.hops {
+                self.apply_hop(from, to, ev.eval, ev.source);
+            }
+            self.snapshot.applied_events = self.snapshot.applied_events.max(ev.seq);
+            applied += 1;
+        }
+        if applied > 0 {
+            self.snapshot.generation += 1;
+            self.publish()?;
+        }
+        Ok(ApplyReport {
+            applied,
+            skipped,
+            generation: self.snapshot.generation,
+            applied_events: self.snapshot.applied_events,
+        })
+    }
+
+    fn apply_hop(&mut self, from: &str, to: &str, eval: f64, source: EvalSource) {
+        let alpha = ALPHA_BASE * source.alpha_scale() * eval.clamp(-1.0, 1.0);
+        let row = self.snapshot.weights.entry(from.to_string()).or_default();
+        let uniform = 1.0 / (row.len() as f64 + 1.0).max(1.0);
+        let cur = row.get(to).copied().unwrap_or(uniform);
+        row.insert(to.to_string(), (cur * (1.0 + alpha)).max(WEIGHT_FLOOR));
+        // Forgetting toward the uniform seed over current row keys, then
+        // local renormalization (the only normalization that exists).
+        let seed = 1.0 / row.len().max(1) as f64;
+        let mut sum = 0.0f64;
+        for v in row.values_mut() {
+            *v = (1.0 - FORGETTING_LAMBDA) * *v + FORGETTING_LAMBDA * seed;
+            sum += *v;
+        }
+        if sum > 0.0 {
+            for v in row.values_mut() {
+                *v /= sum;
+            }
+        }
+        let key = format!("{from}->{to}");
+        *self.snapshot.samples.entry(key).or_insert(0) += 1;
+    }
+
+    fn prior(&self, from: NodeId, to: NodeId, n_children: f64) -> f64 {
+        if n_children <= 0.0 {
+            return 0.0;
+        }
+        if let Some(row) = self.snapshot.weights.get(&from.to_string())
+            && let Some(w) = row.get(&to.to_string())
+        {
+            return (*w).max(WEIGHT_FLOOR);
+        }
+        1.0 / n_children
+    }
+
+    fn samples(&self, from: NodeId, to: NodeId) -> u64 {
+        self.snapshot
+            .samples
+            .get(&format!("{}->{}", from, to))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn multiplier(&self, from: NodeId, to: NodeId, qtokens: &BTreeSet<String>) -> f64 {
+        let fu = from.to_urn();
+        let tu = to.to_urn();
+        let mut m = 1.0f64;
+        for r in &self.expectations {
+            if r.node == fu
+                && r.child == tu
+                && r.factor > 0.0
+                && qtokens.contains(&r.term.to_lowercase())
+            {
+                m *= r.factor;
+            }
+        }
+        m
+    }
+
+    /// Rotate current snapshot to `weights.prev.json`, then write the new
+    /// one atomically (temp file + rename, like `hsht-index`).
+    fn publish(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let cur = self.dir.join(WEIGHTS_FILE);
+        if cur.exists() {
+            // Best-effort retention: failure here must not block publishing.
+            let _ = std::fs::copy(&cur, self.dir.join(WEIGHTS_PREV_FILE));
+        }
+        let bytes = serde_json::to_string_pretty(&self.snapshot)
+            .map_err(|e| Error::InvalidBody(format!("snapshot serializes: {e}")))?;
+        write_atomic(&cur, bytes.as_bytes())
+    }
+}
+
+// ------------------------------------------------------------- route internals
+
+#[derive(Clone)]
+struct BeamItem {
+    node: NodeId,
+    hops: Vec<HopScore>,
+    log_sum: f64,
+    missing_digest: bool,
+}
+
+fn geomean(item: &BeamItem) -> f64 {
+    if item.hops.is_empty() {
+        0.0
+    } else {
+        (item.log_sum / item.hops.len() as f64).exp()
+    }
+}
+
+fn path_key(item: &BeamItem) -> String {
+    item.hops
+        .iter()
+        .map(|h| h.to.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn children_of(graph: &Graph, node: NodeId, kinds: &[RelationshipKind]) -> Vec<NodeId> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut out: Vec<NodeId> = Vec::new();
+    for kind in kinds {
+        for e in graph.get_outgoing(node, Some(*kind)) {
+            if seen.insert(e.target.to_string()) {
+                out.push(e.target);
+            }
+        }
+    }
+    out
+}
+
+fn digest_text(n: &CatalogNode) -> String {
+    format!("{} {}", n.name.as_deref().unwrap_or_default(), n.type_name)
+        .trim()
+        .to_string()
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn load_snapshot(dir: &Path) -> WeightsSnapshot {
+    for name in [WEIGHTS_FILE, WEIGHTS_PREV_FILE] {
+        if let Ok(bytes) = std::fs::read(dir.join(name))
+            && let Ok(s) = serde_json::from_slice::<WeightsSnapshot>(&bytes)
+        {
+            return s;
+        }
+    }
+    WeightsSnapshot::default()
+}
+
+fn load_expectations(dir: &Path) -> Vec<ExpectationRule> {
+    let path = dir.join(EXPECTATIONS_FILE);
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<Vec<ExpectationRule>>(&bytes).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn read_events(dir: &Path) -> (Vec<RouteEvent>, usize) {
+    let path = dir.join(EVENTS_FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return (Vec::new(), 0);
+    };
+    let mut out = Vec::new();
+    let mut skipped = 0usize;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<RouteEvent>(line) {
+            Ok(ev) => out.push(ev),
+            Err(_) => skipped += 1,
+        }
+    }
+    out.sort_by_key(|e| e.seq);
+    (out, skipped)
+}
+
+// --------------------------------------------------------------------- tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hsht_core::Relationship;
+    use hsht_graph::{Declarations, GraphBuilder};
+    use hsht_index::Catalog;
+
+    struct Tree {
+        a: NodeId,
+        s: NodeId,
+        r: NodeId,
+        p: NodeId,
+        u: NodeId,
+        cache: PathBuf,
+        index: Index,
+    }
+
+    fn sub(target: NodeId) -> Relationship {
+        Relationship::new(RelationshipKind::Sub, target)
+    }
+
+    fn make_tree(tag: &str) -> Tree {
+        let a = NodeId::new_v7();
+        let s = NodeId::new_v7();
+        let r = NodeId::new_v7();
+        let r1 = NodeId::new_v7();
+        let p = NodeId::new_v7();
+        let p1 = NodeId::new_v7();
+        let u = NodeId::new_v7();
+        let mut decls = Declarations::new();
+        decls.nodes = vec![a, s, r, r1, p, p1, u];
+        decls.outgoing = vec![
+            (a, vec![sub(s), sub(r), sub(p), sub(u)]),
+            (r, vec![sub(r1)]),
+            (p, vec![sub(p1)]),
+        ];
+        let mut b = GraphBuilder::new();
+        b.add_declarations(&decls);
+        let graph = Graph::from_snapshot(b.build());
+        let node = |id: NodeId, name: &str, fp: &str| CatalogNode {
+            path: PathBuf::from(format!("{fp}.hsht")),
+            id,
+            content_fingerprint: fp.to_string(),
+            type_name: "hsht.core.entity@1".to_string(),
+            name: Some(name.to_string()),
+            relationship_count: 0,
+        };
+        let catalog = Catalog {
+            version: 1,
+            source_root: PathBuf::from("."),
+            nodes: vec![
+                node(a, "assets", "fp-a"),
+                node(s, "sketches handbag sketch drawing pencil", "fp-s"),
+                node(r, "refs handbag moodboard reference", "fp-r"),
+                node(r1, "ref palettes brown black tones", "fp-r1"),
+                node(
+                    p,
+                    "production handbag black brown final shot polished",
+                    "fp-p",
+                ),
+                node(p1, "production final polished handbag photo", "fp-p1"),
+                node(u, "unsorted miscellaneous files", "fp-u"),
+            ],
+            errors: Vec::new(),
+        };
+        let cache =
+            std::env::temp_dir().join(format!("hsht-pwe-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::create_dir_all(&cache).unwrap();
+        let index = Index {
+            catalog,
+            graph,
+            cache_dir: cache.clone(),
+        };
+        Tree {
+            a,
+            s,
+            r,
+            p,
+            u,
+            cache,
+            index,
+        }
+    }
+
+    fn open_with_digests(t: &Tree) -> PweStore {
+        let emb = HashEmbedder::default();
+        open_with_digests_emb(t, &emb)
+    }
+
+    fn open_with_digests_emb(t: &Tree, emb: &dyn Embedder) -> PweStore {
+        let mut store = PweStore::open(&t.cache).unwrap();
+        store.refresh_digests(&t.index, emb).unwrap();
+        store
+    }
+
+    #[test]
+    fn uniform_prior_semantic_match_wins() {
+        let t = make_tree("uniform");
+        let store = open_with_digests(&t);
+        let emb = HashEmbedder::default();
+        let opts = RouteOptions::default();
+        let res = store.route(&t.index.graph, t.a, "handbag black brown", &emb, &opts);
+        assert!(!res.unmatched, "route should match: {res:?}");
+        assert_eq!(
+            res.hops[0].to,
+            t.p.to_urn(),
+            "production must win hop 1: {res:?}"
+        );
+        // Deterministic: same generation, same result.
+        let again = store.route(&t.index.graph, t.a, "handbag black brown", &emb, &opts);
+        assert_eq!(res, again);
+    }
+
+    #[test]
+    fn learned_prior_steers_route() {
+        let t = make_tree("prior");
+        let mut store = open_with_digests(&t);
+        // refs historically dominant (0.97) — must beat production's better
+        // raw similarity on a neutral query.
+        let mut row = BTreeMap::new();
+        row.insert(t.s.to_string(), 0.01);
+        row.insert(t.r.to_string(), 0.97);
+        row.insert(t.p.to_string(), 0.01);
+        row.insert(t.u.to_string(), 0.01);
+        store.snapshot.weights.insert(t.a.to_string(), row);
+        let emb = HashEmbedder::default();
+        let res = store.route(
+            &t.index.graph,
+            t.a,
+            "handbag black brown",
+            &emb,
+            &RouteOptions::default(),
+        );
+        assert_eq!(res.hops[0].to, t.r.to_urn(), "refs prior must win: {res:?}");
+    }
+
+    #[test]
+    fn expectation_multiplier_fires_on_token() {
+        let t = make_tree("expect");
+        std::fs::create_dir_all(t.cache.join(PWE_DIR)).unwrap();
+        let rules = vec![ExpectationRule {
+            node: t.a.to_urn(),
+            term: "prod".to_string(),
+            child: t.u.to_urn(),
+            factor: 20.0,
+        }];
+        std::fs::write(
+            t.cache.join(PWE_DIR).join(EXPECTATIONS_FILE),
+            serde_json::to_string(&rules).unwrap(),
+        )
+        .unwrap();
+        let store = open_with_digests(&t);
+        let emb = HashEmbedder::default();
+        let opts = RouteOptions::default();
+        let with = store.route(&t.index.graph, t.a, "prod handbag black brown", &emb, &opts);
+        assert_eq!(
+            with.hops[0].to,
+            t.u.to_urn(),
+            "prod token must boost unsorted: {with:?}"
+        );
+        let without = store.route(&t.index.graph, t.a, "handbag black brown", &emb, &opts);
+        assert_ne!(
+            without.hops[0].to,
+            t.u.to_urn(),
+            "no prod token — rule must not fire: {without:?}"
+        );
+    }
+
+    #[test]
+    fn no_match_stops_instead_of_wandering() {
+        let t = make_tree("nomatch");
+        // Construct an out-of-corpus query by disjointness: pick tokens whose
+        // single-token embeddings share no bucket with any digest (hashing
+        // is deterministic; hand-picked words can silently collide).
+        let emb = HashEmbedder::new(4096);
+        let store = open_with_digests_emb(&t, &emb);
+        let doc_buckets: std::collections::BTreeSet<usize> = store
+            .snapshot()
+            .digests
+            .values()
+            .flat_map(|d| {
+                d.vec
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| **v != 0.0)
+                    .map(|(i, _)| i)
+            })
+            .collect();
+        let query: Vec<String> = [
+            "quantum",
+            "zebra",
+            "xylophone",
+            "quasar",
+            "velvet",
+            "harbor",
+            "obsidian",
+            "marble",
+            "cascade",
+            "fjord",
+            "tundra",
+            "zephyr",
+        ]
+        .into_iter()
+        .filter(|tok| {
+            let v = emb.embed(tok);
+            v.iter()
+                .enumerate()
+                .all(|(i, x)| *x == 0.0 || !doc_buckets.contains(&i))
+        })
+        .take(3)
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(query.len(), 3, "need 3 disjoint candidate tokens");
+        let qstr = query.join(" ");
+        let opts = RouteOptions::default();
+        let res = store.route(&t.index.graph, t.a, &qstr, &emb, &opts);
+        assert!(res.unmatched, "out-of-corpus query must not match: {res:?}");
+        assert!(res.hops.is_empty(), "no hop may be taken: {res:?}");
+        assert_eq!(res.path, vec![t.a.to_urn()]);
+    }
+
+    fn seed_uniform_row(store: &mut PweStore, t: &Tree) {
+        let mut row = BTreeMap::new();
+        for c in [t.s, t.r, t.p, t.u] {
+            row.insert(c.to_string(), 0.25);
+        }
+        store.snapshot.weights.insert(t.a.to_string(), row);
+    }
+
+    fn weight_of(store: &PweStore, t: &Tree) -> f64 {
+        store
+            .snapshot()
+            .weights
+            .get(&t.a.to_string())
+            .and_then(|row| row.get(&t.r.to_string()))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    #[test]
+    fn tiered_learning_rates_differ() {
+        let t1 = make_tree("tier-user");
+        let mut user_store = PweStore::open(&t1.cache).unwrap();
+        seed_uniform_row(&mut user_store, &t1);
+        user_store
+            .record_event(RouteEventDraft {
+                query: "handbag black brown".to_string(),
+                hops: vec![(t1.a, t1.r)],
+                eval: 1.0,
+                source: EvalSource::User,
+            })
+            .unwrap();
+        let rep1 = user_store.apply_pending().unwrap();
+        assert_eq!(rep1.applied, 1);
+        assert_eq!(rep1.generation, 1);
+
+        let t2 = make_tree("tier-agent");
+        let mut agent_store = PweStore::open(&t2.cache).unwrap();
+        seed_uniform_row(&mut agent_store, &t2);
+        agent_store
+            .record_event(RouteEventDraft {
+                query: "handbag black brown".to_string(),
+                hops: vec![(t2.a, t2.r)],
+                eval: 1.0,
+                source: EvalSource::Agent,
+            })
+            .unwrap();
+        let rep2 = agent_store.apply_pending().unwrap();
+        assert_eq!(rep2.applied, 1);
+
+        let w_user = weight_of(&user_store, &t1);
+        let w_agent = weight_of(&agent_store, &t2);
+        assert!(
+            w_user > w_agent,
+            "user tier must move weights more: user={w_user} agent={w_agent}"
+        );
+        assert!(w_agent > 0.25, "agent tier still reinforces: {w_agent}");
+        for (store, t) in [(&user_store, &t1), (&agent_store, &t2)] {
+            let row = store.snapshot().weights.get(&t.a.to_string()).unwrap();
+            let sum: f64 = row.values().sum();
+            assert!((sum - 1.0).abs() < 1e-9, "row must stay normalized: {sum}");
+        }
+        // Re-apply is a no-op (high-water mark).
+        let rep = user_store.apply_pending().unwrap();
+        assert_eq!(rep.applied, 0);
+        assert_eq!(rep.generation, 1);
+    }
+
+    #[test]
+    fn generation_retention_and_corrupt_fallback() {
+        let t = make_tree("gen");
+        let mut store = PweStore::open(&t.cache).unwrap();
+        for i in 0..2 {
+            store
+                .record_event(RouteEventDraft {
+                    query: "handbag".to_string(),
+                    hops: vec![(t.a, t.r)],
+                    eval: 1.0,
+                    source: EvalSource::User,
+                })
+                .unwrap();
+            let rep = store.apply_pending().unwrap();
+            assert_eq!(rep.generation, i + 1);
+        }
+        let prev_path = t.cache.join(PWE_DIR).join(WEIGHTS_PREV_FILE);
+        let prev: WeightsSnapshot =
+            serde_json::from_slice(&std::fs::read(&prev_path).unwrap()).unwrap();
+        assert_eq!(prev.generation, 1, "previous generation retained: {prev:?}");
+        // Corrupt current snapshot — reopen must fall back to previous.
+        std::fs::write(t.cache.join(PWE_DIR).join(WEIGHTS_FILE), b"not json").unwrap();
+        let reopened = PweStore::open(&t.cache).unwrap();
+        assert_eq!(reopened.generation(), 1);
+    }
+
+    #[test]
+    fn refresh_is_idempotent() {
+        let t = make_tree("refresh");
+        let mut store = PweStore::open(&t.cache).unwrap();
+        let emb = HashEmbedder::default();
+        let n1 = store.refresh_digests(&t.index, &emb).unwrap();
+        assert_eq!(n1, 7);
+        let gen_before = store.generation();
+        let n2 = store.refresh_digests(&t.index, &emb).unwrap();
+        assert_eq!(n2, 0);
+        assert_eq!(store.generation(), gen_before, "no change — no publish");
+    }
+}

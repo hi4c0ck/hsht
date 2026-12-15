@@ -19,5 +19,6 @@ hsht-graph.workspace = true
 hsht-resolver.workspace = true
 hsht-federation.workspace = true
 hsht-index.workspace = true
+hsht-pwe.workspace = true
 serde.workspace = true
 serde_json.workspace = true

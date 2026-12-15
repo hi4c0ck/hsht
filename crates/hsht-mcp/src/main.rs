@@ -13,6 +13,7 @@ use hsht_federation::{Federation, Mount};
 use hsht_graph::{Direction, TraversalOptions};
 use hsht_index::{Index, default_cache_dir};
 use hsht_kdl::CoreDocument;
+use hsht_pwe::{HashEmbedder, PweStore, RouteOptions};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -116,6 +117,7 @@ fn tools() -> Value {
         {"name": "hsht_index_status", "description": "Persistent index status for the root (builds if absent).", "inputSchema": obj(json!({}))},
         {"name": "hsht_list_mounts", "description": "List federation mounts.", "inputSchema": obj(json!({}))},
         {"name": "hsht_validate", "description": "Validate one node (by urn) or the whole root scan.", "inputSchema": obj(json!({"urn": {"type": "string"}}))},
+        {"name": "hsht_route", "description": "Learned routing (pee embedding): route a goal query from a URN through @sub edges by per-node weights x discriminative relevance.", "inputSchema": obj(json!({"urn": {"type": "string"}, "query": {"type": "string"}, "depth": {"type": "integer"}, "beam": {"type": "integer"}}))},
     ])
 }
 
@@ -250,6 +252,29 @@ fn call_tool(name: &str, args: &Value, root: &PathBuf) -> Result<Value, String> 
                 }
                 Ok(json!({"valid": errors.is_empty(), "nodes": nodes, "errors": errors}))
             }
+        }
+        "hsht_route" => {
+            let id = urn_arg(args)?;
+            let query = args["query"].as_str().ok_or("missing `query` argument")?;
+            let cache = default_cache_dir(root);
+            let idx = match Index::load(&cache) {
+                Ok(i) => i,
+                Err(_) => Index::build(root, &cache).map_err(|e| e.to_string())?,
+            };
+            let mut store = PweStore::open(&cache).map_err(|e| e.to_string())?;
+            let emb = HashEmbedder::default();
+            store
+                .refresh_digests(&idx, &emb)
+                .map_err(|e| e.to_string())?;
+            let mut opts = RouteOptions::default();
+            if let Some(d) = args["depth"].as_u64() {
+                opts.depth = d as u32;
+            }
+            if let Some(b) = args["beam"].as_u64() {
+                opts.beam = b as usize;
+            }
+            let res = store.route(&idx.graph, id, query, &emb, &opts);
+            Ok(serde_json::to_value(&res).map_err(|e| e.to_string())?)
         }
         other => Err(format!("unknown tool: {other}")),
     }
