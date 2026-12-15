@@ -140,3 +140,42 @@ Reading:
 - Correction to the main reading above: "the safe default is C" stands,
   but now for the relevance-contrast reason. The first-run collapse was
   an artifact of the (now removed) sum-to-1 semantics.
+
+## Addendum 2 — subtree-aggregate digests (2026-12-15)
+
+Stage-2 lever #1 landed: node digests are now subtree sums (own embedding +
+all `@sub` descendants), keyed by a recursive content key (BLAKE3 over own
+fingerprint + sorted child keys); only changed chains re-embed. Same
+corpus/queries/seeds. A/B/C rows unchanged (C first-hit stays 1.00 —
+uniform routing was already perfect on this corpus).
+
+| Approach | Split | R@10 | P@10 | First-hit |
+|---|---|---:|---:|---:|
+| D+ routed-pos | all | 0.133 | 0.246 | 0.25 |
+| D+ routed-pos | in-dist | 0.532 | 0.983 | 1.00 |
+| D+ routed-pos | ood | 0.000 | 0.000 | 0.00 |
+| D± routed-onpolicy | all | 0.098 | 0.204 | 0.21 |
+| D± routed-onpolicy | in-dist | 0.393 | 0.817 | 0.83 |
+| D± routed-onpolicy | ood | 0.000 | 0.000 | 0.00 |
+| D± δ=0.05 | all | 0.067 | 0.121 | 0.12 |
+| D± δ=0.05 | in-dist | 0.269 | 0.483 | 0.50 |
+| D± δ=0.05 | ood | 0.000 | 0.000 | 0.00 |
+
+Reading:
+
+- Subtree aggregation strengthened root-hop contrast only modestly
+  (~1.26× → ~1.37× by the rel ratio at the root: `rel = 1 + disc`
+  compresses ratios toward 1), so a saturated prior (~0.97 vs seed 0.5,
+  ≈1.9×) still wins the root hop — OOD unchanged at 0.00. The binding
+  constraint is now quantified: root rel-contrast must exceed the prior
+  ratio, and neither δ (0.05 probe: no OOD change, in-dist slightly
+  worse) nor subtree digests alone get there.
+- D± moved slightly vs the pre-subtree run (training dynamics under new
+  digests); at n=6 in-dist queries these are single-query flips — do not
+  over-read.
+- Remaining levers (stage 2, in order): (1) exploration bonus for
+  low-sample branches (samples counters exist — UCB-style; structural,
+  not a tuned constant); (2) rel sharpness (e.g. `exp(k·disc)` — a
+  scoring-formula decision); (3) seed-mass calibration. Default remains
+  uniform priors (C) until a learned variant beats C overall *and*
+  holds OOD.

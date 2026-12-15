@@ -8,8 +8,8 @@ independently of the format version.
 ## [Unreleased]
 
 ### Added
-- `hsht-pwe` crate (pee embedding, stage 1): per-node content digests keyed
-  by NodeId + BLAKE3 content fingerprint, independent per-edge trust masses
+- `hsht-pwe` crate (pee embedding, stage 1): subtree-aggregate content
+  digests keyed by NodeId + recursive BLAKE3 subtree key, independent per-edge trust masses
   with a saturating squash (no sibling normalization; fat nodes meaningful),
   tiered cold-path events (user > outcome > agent) with forgetting toward
   the seed, generation-pinned routing with discriminative relevance, a beam
