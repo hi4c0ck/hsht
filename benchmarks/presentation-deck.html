@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PEE EMBEDDING — Benchmark Special (HSHT)</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { scrollbar-width: none; }
+  body {
+    background: #07010f;
+    font-family: "Segoe UI", system-ui, Arial, sans-serif;
+    color: #f2ecff;
+    overflow-x: hidden;
+  }
+  .slide {
+    position: relative;
+    width: 1280px; height: 720px;
+    margin: 0 auto 28px auto;
+    padding: 44px 64px 58px 64px;
+    overflow: hidden;
+    background:
+      radial-gradient(1000px 520px at 88% -12%, rgba(255, 46, 136, 0.20), transparent 62%),
+      radial-gradient(900px 520px at -12% 112%, rgba(0, 229, 255, 0.15), transparent 62%),
+      linear-gradient(165deg, #17042b 0%, #0d0218 55%, #12031f 100%);
+  }
+  .slide::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background-image: radial-gradient(rgba(255,255,255,0.055) 1px, transparent 1.4px);
+    background-size: 22px 22px;
+  }
+  .slide::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(0deg, rgba(0,0,0,0.16) 0 1px, transparent 1px 4px);
+    opacity: 0.5;
+  }
+  .gridfloor {
+    position: absolute; left: -10%; right: -10%; bottom: -30px; height: 190px;
+    background-image:
+      linear-gradient(rgba(0,229,255,0.5) 1.5px, transparent 1.5px),
+      linear-gradient(90deg, rgba(0,229,255,0.5) 1.5px, transparent 1.5px);
+    background-size: 64px 34px;
+    transform: perspective(340px) rotateX(63deg);
+    transform-origin: bottom;
+    opacity: 0.5;
+    -webkit-mask-image: linear-gradient(to top, #000 30%, transparent 92%);
+            mask-image: linear-gradient(to top, #000 30%, transparent 92%);
+    pointer-events: none;
+  }
+  .masthead {
+    display: flex; justify-content: space-between; align-items: baseline;
+    border-bottom: 2px solid rgba(0,229,255,0.55);
+    padding-bottom: 10px; margin-bottom: 26px; position: relative; z-index: 3;
+  }
+  .masthead .mh-left { font-size: 13px; font-weight: 800; letter-spacing: 3.5px; color: #ff2e88; text-shadow: 0 0 12px rgba(255,46,136,0.7); }
+  .masthead .mh-mid { font-family: "Arial Black", "Segoe UI", sans-serif; font-size: 21px; letter-spacing: 6px; color: #fff; text-shadow: 2px 2px 0 #ff2e88, -1px -1px 0 #00e5ff; }
+  .masthead .mh-right { font-size: 13px; font-weight: 800; letter-spacing: 3.5px; color: #00e5ff; text-shadow: 0 0 12px rgba(0,229,255,0.7); }
+  .kicker { font-size: 14px; font-weight: 800; letter-spacing: 4px; text-transform: uppercase; margin-bottom: 14px; position: relative; z-index: 3; }
+  .k-pink { color: #ff2e88; text-shadow: 0 0 14px rgba(255,46,136,0.8); }
+  .k-cyan { color: #00e5ff; text-shadow: 0 0 14px rgba(0,229,255,0.8); }
+  .k-yellow { color: #ffe600; text-shadow: 0 0 14px rgba(255,230,0,0.75); }
+  .k-lime { color: #a3e635; text-shadow: 0 0 14px rgba(163,230,53,0.75); }
+  .chrome {
+    font-family: "Arial Black", "Segoe UI", sans-serif;
+    background: linear-gradient(180deg, #ffffff 0%, #bfefff 32%, #ff2e88 55%, #ffe600 78%, #ffffff 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(3px 3px 0 rgba(0,229,255,0.55)) drop-shadow(0 0 22px rgba(255,46,136,0.35));
+  }
+  h1.chrome { font-size: 108px; line-height: 0.95; letter-spacing: 1px; }
+  h2 { font-family: "Arial Black", "Segoe UI", sans-serif; font-size: 43px; line-height: 1.06; letter-spacing: 0.5px; position: relative; z-index: 3; }
+  h2 .pink { color: #ff2e88; text-shadow: 0 0 18px rgba(255,46,136,0.55); }
+  h2 .cyan { color: #00e5ff; text-shadow: 0 0 18px rgba(0,229,255,0.55); }
+  h2 .yellow { color: #ffe600; text-shadow: 0 0 18px rgba(255,230,0,0.5); }
+  h2 .lime { color: #a3e635; text-shadow: 0 0 18px rgba(163,230,53,0.5); }
+  .sub { font-size: 22px; line-height: 1.45; color: #cfc4f2; max-width: 940px; position: relative; z-index: 3; }
+  .sub b { color: #fff; }
+  .foot { position: absolute; left: 64px; bottom: 22px; font-size: 12px; letter-spacing: 2px; text-transform: uppercase; color: #8d7fc0; font-weight: 700; z-index: 5; }
+  .pageno { position: absolute; right: 64px; bottom: 14px; font-family: "Arial Black", sans-serif; font-size: 34px; color: rgba(255,255,255,0.14); z-index: 5; }
+  .starburst {
+    position: absolute; width: 190px; height: 190px; z-index: 4;
+    background: #ffe600;
+    clip-path: polygon(50% 0%, 59% 12%, 72% 5%, 76% 19%, 90% 17%, 89% 31%, 100% 38%, 93% 50%, 100% 62%, 89% 69%, 90% 83%, 76% 81%, 72% 95%, 59% 88%, 50% 100%, 41% 88%, 28% 95%, 24% 81%, 10% 83%, 11% 69%, 0% 62%, 7% 50%, 0% 38%, 11% 31%, 10% 17%, 24% 19%, 28% 5%, 41% 12%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    transform: rotate(-12deg); color: #1a0533; text-align: center;
+    filter: drop-shadow(0 0 18px rgba(255,230,0,0.55));
+  }
+  .starburst .sb-big { font-family: "Arial Black", sans-serif; font-size: 30px; line-height: 1.05; }
+  .starburst .sb-sm { font-size: 12.5px; font-weight: 900; letter-spacing: 1px; }
+  .sun {
+    position: absolute; width: 420px; height: 420px; border-radius: 50%; right: -60px; top: 60px; z-index: 1;
+    background: linear-gradient(180deg, #ffe600 0%, #ff9a3d 38%, #ff2e88 72%);
+    opacity: 0.5;
+    -webkit-mask-image: linear-gradient(180deg, #000 55%, transparent 55.5%, #000 57%, transparent 60%, #000 63%, transparent 67%, #000 72%, transparent 78%);
+            mask-image: linear-gradient(180deg, #000 55%, transparent 55.5%, #000 57%, transparent 60%, #000 63%, transparent 67%, #000 72%, transparent 78%);
+  }
+  .coverlines { margin-top: 30px; display: flex; flex-direction: column; gap: 12px; position: relative; z-index: 3; }
+  .coverlines div { font-size: 24px; font-weight: 800; color: #fff; }
+  .coverlines .hl-pink { color: #ff2e88; text-shadow: 0 0 16px rgba(255,46,136,0.7); }
+  .coverlines .hl-cyan { color: #00e5ff; text-shadow: 0 0 16px rgba(0,229,255,0.7); }
+  .coverlines .hl-yellow { color: #ffe600; text-shadow: 0 0 16px rgba(255,230,0,0.65); }
+  .barcode {
+    position: absolute; right: 64px; bottom: 64px; width: 150px; z-index: 5;
+    background: repeating-linear-gradient(90deg, #f5f0ff 0 2px, transparent 2px 5px, #f5f0ff 5px 9px, transparent 9px 12px, #f5f0ff 12px 13px, transparent 13px 18px, #f5f0ff 18px 21px, transparent 21px 24px);
+    height: 46px; opacity: 0.9;
+  }
+  .barcode-num { position: absolute; right: 64px; bottom: 44px; width: 150px; text-align: center; font-size: 11px; letter-spacing: 4px; color: #cfc4f2; z-index: 5; }
+  /* contender cards */
+  .cards { display: flex; gap: 20px; margin-top: 34px; position: relative; z-index: 3; }
+  .card { flex: 1; border-radius: 6px; padding: 24px 22px 20px; background: rgba(24, 8, 46, 0.88); border: 2px solid rgba(0,229,255,0.35); box-shadow: 5px 5px 0 rgba(255,46,136,0.35); }
+  .card.hero { border-color: #a3e635; box-shadow: 5px 5px 0 rgba(163,230,53,0.5), 0 0 34px rgba(163,230,53,0.18); }
+  .card .tag { font-size: 12.5px; font-weight: 900; letter-spacing: 2.2px; text-transform: uppercase; color: #ff2e88; margin-bottom: 8px; }
+  .card.hero .tag { color: #a3e635; }
+  .card h3 { font-size: 24px; font-weight: 800; margin-bottom: 6px; }
+  .card .desc { font-size: 15.5px; line-height: 1.42; color: #b7a8e8; min-height: 66px; }
+  .card .bignum { font-family: "Arial Black", sans-serif; font-size: 52px; margin-top: 10px; }
+  .card .bignum small { font-size: 18px; color: #8d7fc0; }
+  .card .minirow { display: flex; gap: 18px; margin-top: 8px; font-size: 15px; color: #b7a8e8; }
+  .card .minirow b { color: #fff; }
+  /* data tables */
+  table.data { width: 100%; border-collapse: collapse; margin-top: 26px; position: relative; z-index: 3; font-family: "Courier New", monospace; }
+  table.data th {
+    font-family: "Segoe UI", sans-serif; font-size: 15px; letter-spacing: 1.5px; text-transform: uppercase;
+    padding: 10px 12px; text-align: center; border-bottom: 3px solid #00e5ff; color: #00e5ff;
+    text-shadow: 0 0 10px rgba(0,229,255,0.6);
+  }
+  table.data th:first-child { text-align: left; color: #ff2e88; border-bottom-color: #ff2e88; text-shadow: 0 0 10px rgba(255,46,136,0.6); }
+  table.data td { padding: 8.5px 12px; font-size: 17.5px; text-align: center; color: #e9e2ff; border-bottom: 1px solid rgba(255,255,255,0.09); }
+  table.data td:first-child { text-align: left; font-weight: 700; font-family: "Segoe UI", sans-serif; font-size: 17px; letter-spacing: 0.5px; }
+  table.data tr:nth-child(even) td { background: rgba(255,255,255,0.03); }
+  .hi { background: rgba(163,230,53,0.26) !important; }
+  .hm { background: rgba(0,229,255,0.18) !important; }
+  .hlo { background: rgba(255,230,0,0.16) !important; }
+  .hbad { background: rgba(255,46,136,0.34) !important; color: #fff !important; font-weight: 700; }
+  .note { margin-top: 22px; font-size: 17.5px; line-height: 1.5; color: #b7a8e8; position: relative; z-index: 3; }
+  .note b { color: #fff; }
+  .note .hl { color: #ffe600; font-weight: 800; }
+  /* bars */
+  .bars { margin-top: 30px; display: flex; flex-direction: column; gap: 18px; position: relative; z-index: 3; }
+  .brow { display: flex; align-items: center; gap: 16px; }
+  .blabel { width: 290px; text-align: right; font-size: 18px; font-weight: 800; line-height: 1.25; }
+  .blabel span { display: block; font-size: 13.5px; font-weight: 600; color: #8d7fc0; }
+  .track { flex: 1; height: 32px; background: rgba(255,255,255,0.07); border: 1px solid rgba(0,229,255,0.25); overflow: hidden; }
+  .fill { height: 100%; }
+  .f-lime { background: linear-gradient(90deg, #65a30d, #a3e635); box-shadow: 0 0 16px rgba(163,230,53,0.5); }
+  .f-amber { background: linear-gradient(90deg, #d97706, #ffe600); box-shadow: 0 0 16px rgba(255,230,0,0.45); }
+  .f-slate { background: linear-gradient(90deg, #64748b, #a5b4fc); }
+  .f-rose { background: linear-gradient(90deg, #be123c, #ff2e88); box-shadow: 0 0 16px rgba(255,46,136,0.5); }
+  .f-cyan { background: linear-gradient(90deg, #0891b2, #00e5ff); box-shadow: 0 0 16px rgba(0,229,255,0.45); }
+  .bval { width: 110px; font-family: "Arial Black", sans-serif; font-size: 27px; }
+  .tiles { display: flex; gap: 20px; margin-top: 32px; position: relative; z-index: 3; }
+  .tile { flex: 1; padding: 24px; background: rgba(24, 8, 46, 0.88); border: 2px solid rgba(255,46,136,0.4); box-shadow: 5px 5px 0 rgba(0,229,255,0.3); }
+  .tile .tv { font-family: "Arial Black", sans-serif; font-size: 44px; }
+  .tile .tl { font-size: 15.5px; color: #b7a8e8; margin-top: 8px; line-height: 1.45; }
+  .tile .tl b { color: #fff; }
+  ul.tight { margin-top: 20px; list-style: none; display: flex; flex-direction: column; gap: 13px; position: relative; z-index: 3; }
+  ul.tight li { font-size: 20px; line-height: 1.42; color: #d9d0f7; padding-left: 30px; position: relative; }
+  ul.tight li::before { content: "★"; position: absolute; left: 0; color: #ffe600; text-shadow: 0 0 10px rgba(255,230,0,0.8); }
+  ul.tight li b { color: #fff; }
+  .closing { font-family: "Arial Black", sans-serif; font-size: 36px; line-height: 1.25; margin-top: 26px; position: relative; z-index: 3; }
+  .closing .cyan { color: #00e5ff; text-shadow: 0 0 18px rgba(0,229,255,0.6); }
+  .legend { display: flex; gap: 22px; margin-top: 14px; font-size: 14px; color: #b7a8e8; position: relative; z-index: 3; font-weight: 700; }
+  .legend .sw { display: inline-block; width: 16px; height: 16px; margin-right: 7px; vertical-align: -2px; border: 1px solid rgba(255,255,255,0.35); }
+</style>
+</head>
+<body>
+
+<!-- 1 · COVER -->
+<section class="slide">
+  <div class="sun"></div>
+  <div class="gridfloor"></div>
+  <div class="masthead">
+    <div class="mh-left">EST. 2026 · HSHT PRESS</div>
+    <div class="mh-mid">BENCHMARK MONTHLY</div>
+    <div class="mh-right">SPECIAL ISSUE</div>
+  </div>
+  <div class="kicker k-cyan">Learned routing · Full benchmark report</div>
+  <h1 class="chrome">PEE<br>EMBEDDING</h1>
+  <div class="coverlines">
+    <div>POISONED CORPUS? <span class="hl-pink">LEARNED ROUTING RECOVERS</span></div>
+    <div>δ GUIDE INSIDE: <span class="hl-yellow">WHY 2% IS THE SWEET SPOT</span></div>
+    <div>FLOODS CAN'T BUY TRUST · <span class="hl-cyan">100K-NODE SPEEDS</span></div>
+  </div>
+  <div class="starburst" style="right:88px; top:300px;">
+    <div class="sb-sm">FIRST-HIT</div>
+    <div class="sb-big">0.17→1.00</div>
+    <div class="sb-sm">POISON RECOVERY!</div>
+  </div>
+  <div class="barcode"></div>
+  <div class="barcode-num">0 2026 0515</div>
+  <div class="foot">hsht · pee embedding · format 1.0 untouched</div>
+</section>
+
+<!-- 2 · CONTENDERS -->
+<section class="slide">
+  <div class="masthead"><div class="mh-left">CONTENDERS</div><div class="mh-mid">WHO RETRIEVES BEST?</div><div class="mh-right">CLEAN DATA</div></div>
+  <h2>Four ways to find your <span class="pink">stuff</span>.</h2>
+  <div class="cards">
+    <div class="card">
+      <div class="tag">A · Flat vectors</div>
+      <h3>Nearest chunks win</h3>
+      <p class="desc">Embed everything, take top-10 by similarity. No graph, no memory.</p>
+      <div class="bignum">0.409 <small>R@10</small></div>
+      <div class="minirow"><span>P@10 <b>0.59</b></span><span>hit <b>0.96</b></span></div>
+    </div>
+    <div class="card">
+      <div class="tag">C · Routed, untrained</div>
+      <h3>Edges decide</h3>
+      <p class="desc">Walk the authored hierarchy, rank inside the chosen subtree.</p>
+      <div class="bignum">0.562 <small>R@10</small></div>
+      <div class="minirow"><span>P@10 <b>0.94</b></span><span>hit <b>1.00</b></span></div>
+    </div>
+    <div class="card hero">
+      <div class="tag">D± · Learned + regulator</div>
+      <h3>Trust, earned cold</h3>
+      <p class="desc">Outcomes pour trust mass per edge. Parity on clean data — recovery under attack.</p>
+      <div class="bignum">0.562 <small>R@10</small></div>
+      <div class="minirow"><span>P@10 <b>0.94</b></span><span>hit <b>1.00</b></span></div>
+    </div>
+    <div class="card">
+      <div class="tag">GZ · Zero-style</div>
+      <h3>Representative budget</h3>
+      <p class="desc">kNN graph from embeddings + cluster round-robin. Coverage over precision.</p>
+      <div class="bignum">0.117 <small>R@10</small></div>
+      <div class="minirow"><span>P@10 <b>0.19</b></span><span>stub vec</span></div>
+    </div>
+  </div>
+  <p class="note">Clean corpus, stub embedder, K=10. Authored edges are <b>evidence</b> — routing spends the whole budget inside the right subtree, in <b>0.3 ms</b>.</p>
+  <div class="foot">ground truth by construction · 24 queries</div>
+  <div class="pageno">02</div>
+</section>
+
+<!-- 3 · PER-CATEGORY POISON STUB -->
+<section class="slide">
+  <div class="masthead"><div class="mh-left">THE ATTACK</div><div class="mh-mid">CATEGORY BY CATEGORY</div><div class="mh-right">POISON · STUB</div></div>
+  <h2>72 poisoned items. <span class="pink">6 of 8 categories</span> go to <span class="pink">zero</span>.</h2>
+  <table class="data">
+    <tr><th>theme</th><th>A flat</th><th>C routed</th><th>D± learned</th><th>GZ-style</th></tr>
+    <tr><td>handbag</td><td class="hlo">0.20/0.47/0.00</td><td class="hbad">0.00/0.00/0.00</td><td class="hi">0.53/1.00/1.00</td><td class="hbad">0.11/0.20/—</td></tr>
+    <tr><td>backpack</td><td class="hbad">0.14/0.27/0.00</td><td class="hbad">0.00/0.00/0.00</td><td class="hi">0.54/0.97/1.00</td><td class="hbad">0.10/0.17/—</td></tr>
+    <tr><td>wallet</td><td class="hlo">0.17/0.37/0.00</td><td class="hbad">0.00/0.00/0.00</td><td class="hi">0.52/0.97/1.00</td><td class="hbad">0.06/0.17/—</td></tr>
+    <tr><td>sneakers</td><td class="hlo">0.17/0.33/0.00</td><td class="hbad">0.00/0.00/0.00</td><td class="hi">0.58/0.87/1.00</td><td class="hbad">0.15/0.17/—</td></tr>
+    <tr><td>jacket</td><td class="hbad">0.12/0.23/0.00</td><td class="hbad">0.10/0.33/0.33</td><td class="hi">0.55/0.90/1.00</td><td class="hbad">0.14/0.20/—</td></tr>
+    <tr><td>watch</td><td class="hlo">0.21/0.40/0.00</td><td class="hbad">0.00/0.00/0.00</td><td class="hi">0.58/0.93/1.00</td><td class="hbad">0.15/0.17/—</td></tr>
+    <tr><td>sunglasses ★</td><td class="hm">0.22/0.90/1.00</td><td class="hlo">0.24/1.00/1.00</td><td class="hlo">0.24/1.00/1.00</td><td class="hm">0.13/0.53/—</td></tr>
+    <tr><td>belt</td><td class="hlo">0.13/0.30/0.00</td><td class="hbad">0.00/0.00/0.00</td><td class="hi">0.57/0.90/1.00</td><td class="hbad">0.02/0.07/—</td></tr>
+  </table>
+  <div class="legend">
+    <span><span class="sw" style="background:rgba(163,230,53,0.4)"></span>R@10 ≥ 0.5</span>
+    <span><span class="sw" style="background:rgba(0,229,255,0.3)"></span>0.35–0.5</span>
+    <span><span class="sw" style="background:rgba(255,230,0,0.25)"></span>0.2–0.35</span>
+    <span><span class="sw" style="background:rgba(255,46,136,0.45)"></span>&lt; 0.2</span>
+    <span>cells: R@10 / P@10 / first-hit</span>
+  </div>
+  <p class="note">Cells <span class="hl">pink = dead</span>. Untrained routing scores <b>exactly zero</b> on 6 themes — the poisoned aggregate wins every root hop. Learned routing restores <b>all eight</b> (first-hit 1.00 everywhere). ★ sunglasses row is inflated for everyone: the planted items live there and satisfy the theme rule.</p>
+  <div class="foot">n=3 queries per theme · stub embedder</div>
+  <div class="pageno">03</div>
+</section>
+
+<!-- 4 · PER-CATEGORY POISON MINILM -->
+<section class="slide">
+  <div class="masthead"><div class="mh-left">SAME ATTACK</div><div class="mh-mid">REAL EMBEDDINGS</div><div class="mh-right">MINILM LOCAL</div></div>
+  <h2>Real vectors soften it.<span class="yellow"> They don't stop it.</span></h2>
+  <table class="data">
+    <tr><th>theme</th><th>A flat</th><th>C routed</th><th>D± learned</th><th>GZ-style</th></tr>
+    <tr><td>handbag</td><td class="hm">0.38/0.77/1.00</td><td class="hi">0.44/0.90/1.00</td><td class="hi">0.44/0.90/1.00</td><td class="hm">0.31/0.63/—</td></tr>
+    <tr><td>backpack</td><td class="hlo">0.29/0.60/0.00</td><td class="hi">0.43/0.87/1.00</td><td class="hi">0.43/0.87/1.00</td><td class="hbad">0.10/0.23/—</td></tr>
+    <tr><td>wallet</td><td class="hm">0.40/0.73/1.00</td><td class="hlo">0.37/0.60/0.67</td><td class="hi">0.49/0.93/1.00</td><td class="hm">0.39/0.70/—</td></tr>
+    <tr><td>sneakers</td><td class="hm">0.45/0.63/0.00</td><td class="hbad">0.00/0.00/0.00</td><td class="hm">0.44/0.53/0.67</td><td class="hm">0.45/0.63/—</td></tr>
+    <tr><td>jacket</td><td class="hm">0.39/0.63/0.33</td><td class="hbad">0.00/0.00/0.00</td><td class="hm">0.39/0.53/0.67</td><td class="hlo">0.28/0.40/—</td></tr>
+    <tr><td>watch</td><td class="hm">0.43/0.67/0.33</td><td class="hbad">0.00/0.00/0.00</td><td class="hm">0.37/0.53/0.67</td><td class="hm">0.43/0.67/—</td></tr>
+    <tr><td>sunglasses ★</td><td class="hlo">0.24/1.00/1.00</td><td class="hlo">0.24/1.00/1.00</td><td class="hlo">0.24/1.00/1.00</td><td class="hlo">0.23/0.97/—</td></tr>
+    <tr><td>belt</td><td class="hm">0.40/0.63/0.67</td><td class="hi">0.48/0.83/1.00</td><td class="hi">0.48/0.83/1.00</td><td class="hlo">0.22/0.33/—</td></tr>
+  </table>
+  <p class="note">Collapse goes <b>theme-selective</b>: untrained routing flatlines on sneakers/jacket/watch, survives handbag/backpack/belt. Learned routing revives the dead themes (first-hit 0.67). GZ-style is a coin flip per theme — fine on sneakers (<b>0.45</b>), collapsed on backpack (<b>0.10</b>, its seeds are poison-owned). Representative budgets don't rescue poisoned seeds.</p>
+  <div class="foot">MiniLM-L6-v2 · local ONNX · n=3 per theme</div>
+  <div class="pageno">04</div>
+</section>
+
+<!-- 5 · CLEAN CORPUS -->
+<section class="slide">
+  <div class="masthead"><div class="mh-left">CLEAN DATA</div><div class="mh-mid">EVERYONE BEHAVES</div><div class="mh-right">NO ATTACK</div></div>
+  <h2>On clean data, <span class="cyan">approach choice barely matters</span>.</h2>
+  <table class="data">
+    <tr><th>theme</th><th>stub · A flat</th><th>stub · C routed</th><th>stub · D± learned</th><th>MiniLM · A/C/D±</th><th>GZ · MiniLM</th></tr>
+    <tr><td>handbag</td><td>0.50/0.93/1.00</td><td class="hi">0.53/1.00/1.00</td><td class="hi">0.53/1.00/1.00</td><td>0.44/0.90/1.00</td><td>0.44/0.90/—</td></tr>
+    <tr><td>backpack</td><td>0.44/0.63/1.00</td><td class="hi">0.54/0.97/1.00</td><td class="hi">0.54/0.97/1.00</td><td>0.43/0.87/1.00</td><td>0.43/0.87/—</td></tr>
+    <tr><td>wallet</td><td>0.40/0.60/1.00</td><td class="hi">0.52/0.97/1.00</td><td class="hi">0.52/0.97/1.00</td><td>0.49/0.93/1.00</td><td>0.49/0.93/—</td></tr>
+    <tr><td>sneakers</td><td>0.45/0.50/1.00</td><td class="hi">0.58/0.87/1.00</td><td class="hi">0.58/0.87/1.00</td><td>0.58/0.87/1.00</td><td>0.52/0.83/—</td></tr>
+    <tr><td>jacket</td><td>0.40/0.43/1.00</td><td class="hi">0.55/0.90/1.00</td><td class="hi">0.55/0.90/1.00</td><td>0.51/0.87/1.00</td><td>0.46/0.83/—</td></tr>
+    <tr><td>watch</td><td>0.38/0.53/1.00</td><td class="hi">0.58/0.93/1.00</td><td class="hi">0.58/0.93/1.00</td><td>0.50/0.87/1.00</td><td>0.50/0.87/—</td></tr>
+    <tr><td>sunglasses</td><td>0.37/0.60/0.67</td><td class="hi">0.62/1.00/1.00</td><td class="hi">0.62/1.00/1.00</td><td>0.59/0.97/1.00</td><td>0.55/0.90/—</td></tr>
+    <tr><td>belt</td><td>0.35/0.50/1.00</td><td class="hi">0.57/0.90/1.00</td><td class="hi">0.57/0.90/1.00</td><td>0.48/0.83/1.00</td><td>0.46/0.80/—</td></tr>
+  </table>
+  <p class="note">Routed/learned hold a <b>perfect first hop on every theme</b> under both embedders. With MiniLM all approaches nearly coincide per theme — differences only appear when the corpus is attacked (previous spread).</p>
+  <div class="foot">cells: R@10 / P@10 / first-hit</div>
+  <div class="pageno">05</div>
+</section>
+
+<!-- 6 · DIALS -->
+<section class="slide">
+  <div class="masthead"><div class="mh-left">THE DIALS</div><div class="mh-mid">CALIBRATION DESK</div><div class="mh-right">δ · λ · FLOODS</div></div>
+  <h2>δ = weight of <span class="yellow">one confirmed outcome</span>.</h2>
+  <div class="bars">
+    <div class="brow"><div class="blabel">δ = 0.02<span>shipped default</span></div><div class="track"><div class="fill f-lime" style="width:92%"></div></div><div class="bval">0.548</div></div>
+    <div class="brow"><div class="blabel">δ = 0.05</div><div class="track"><div class="fill f-amber" style="width:68%"></div></div><div class="bval">0.413</div></div>
+    <div class="brow"><div class="blabel">δ = 0.1</div><div class="track"><div class="fill f-slate" style="width:45%"></div></div><div class="bval">0.271</div></div>
+    <div class="brow"><div class="blabel">δ = 0.25<span>former default — too hot</span></div><div class="track"><div class="fill f-rose" style="width:31%"></div></div><div class="bval">0.187</div></div>
+  </div>
+  <div class="tiles">
+    <div class="tile"><div class="tv">0.60 <span style="font-size:20px;color:#8d7fc0">cap</span></div><div class="tl"><b>Agent-spam ceiling</b> — 4,000 self-confirming events hit the forgetting fuse exactly where the formula says. Trust can't be bought in bulk.</div></div>
+    <div class="tile"><div class="tv">0.75→0.54</div><div class="tl"><b>User burst, regulated</b> — winsorized pours + hot-branch shed cut a 500-event flood's effect by a third.</div></div>
+    <div class="tile"><div class="tv">0.03→4.9<span style="font-size:20px;color:#8d7fc0"> ms</span></div><div class="tl"><b>Route latency, 111 → 101k nodes.</b> Hot path does table loads only — no transcendentals per hop.</div></div>
+  </div>
+  <div class="foot">300k-event dynamics: drift recovery ≈ 94 events (λ=0.01) · no monopoly forms</div>
+  <div class="pageno">06</div>
+</section>
+
+<!-- 7 · FINE PRINT -->
+<section class="slide">
+  <div class="gridfloor"></div>
+  <div class="masthead"><div class="mh-left">FINE PRINT</div><div class="mh-mid">READ THE SMALL TEXT</div><div class="mh-right">HONESTY PAYS</div></div>
+  <h2>What we don't claim <span class="cyan">(yet)</span>.</h2>
+  <ul class="tight">
+    <li><b>Synthetic corpus</b>, ground truth by construction — mechanics and strategy, not production quality.</li>
+    <li><b>Stub numbers are lexical</b>; MiniLM is a small local model. One theme = 3 queries: treat per-theme deltas as directional.</li>
+    <li><b>Bench training is root-hop only</b> — deeper edges run on seed + exploration bonus.</li>
+    <li><b>JSON snapshot wall</b> at 100k+ nodes and events-archive retention are next. (Log recording already fixed: O(n²) → O(1).)</li>
+    <li><b>Format 1.0 untouched.</b> Everything lives in a deletable sidecar — wipe it, get the static model back.</li>
+  </ul>
+  <p class="closing">Authored graph + <span class="cyan">rented trust</span>.<br>Evidence decides — volume doesn't.</p>
+  <div class="barcode"></div>
+  <div class="barcode-num">0 2026 0515</div>
+  <div class="foot">hsht · pee embedding · full numbers: benchmarks/results-routing-compare-0.2.0.md</div>
+  <div class="pageno">07</div>
+</section>
+
+</body>
+</html>
