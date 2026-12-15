@@ -291,7 +291,7 @@ pub struct LearnParams {
 impl Default for LearnParams {
     fn default() -> Self {
         Self {
-            delta: 0.25,
+            delta: 0.05,
             seed_mass: 1.0,
             forgetting: 0.01,
             explore: 0.5,
