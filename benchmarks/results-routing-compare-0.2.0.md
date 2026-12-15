@@ -17,6 +17,10 @@ Comparative bench for learned routing: `crates/hsht-pwe/examples/routing_compare
   human semantic judgment.
 - **Queries:** 24 (8 themes × 3 attribute sets). **Splits:** in-dist =
   backpack/handbag (historically trained themes), ood = the other six.
+- **Metrics (K=10):** R@10 = |returned ∩ relevant| / |relevant| (coverage
+  of everything relevant; ceiling K/|relevant|), P@10 =
+  |returned ∩ relevant| / 10, first-hit = fraction of queries whose
+  first hop (routed path[1], or flat top-1) is the target theme's category.
 - **Approaches:**
   - A `flat` — vector top-k cosine over all digests (no graph);
   - B `static` — query-blind BFS from root, first K nodes;
@@ -265,3 +269,46 @@ Reading:
   routing, it does not measure learning's upside on noisy real queries.
   That measurement needs a corpus where untrained relevance is wrong —
   stage-3 work, not a constant to tune against this bench.
+
+## Addendum 5 — depth scaling + poison corpus (stage 3, 2026-12-15)
+
+Two bench extensions landed (`--depth 2|3|4`, `--poison`):
+
+- **Depth** (clean corpus; node counts ~1.5–1.8k): C degrades slowly
+  with depth (R@10 0.562 @2 → 0.562 @3 → 0.457 @4; first-hit
+  1.00/1.00/0.96) — more hops, more chances to err, smaller aggregates.
+  Learned variants track C at every depth (δ=0.02 ≈ C at 2/3/4);
+  training events are root-hop only, so deeper edges stay at seed+bonus
+  (bench limitation, recorded).
+- **Poison** (72 distractor items with verbatim eval-query texts planted
+  under the *sunglasses* category; ground truth unchanged): untrained
+  relevance is fooled exactly as designed —
+
+| Approach (depth 2, poison) | R@10 | P@10 | First-hit |
+|---|---:|---:|---:|
+| A flat | 0.169 | 0.408 | 0.12 |
+| C routed-uniform | 0.042 | 0.167 | 0.17 |
+| D+ routed-pos | 0.435 | 0.875 | 0.92 |
+| D± δ=0.25 (prev. default) | 0.371 | 0.763 | 0.79 |
+| D± δ=0.05 | 0.371 | 0.763 | 0.79 |
+| D± δ=0.02 | **0.514** | **0.942** | **1.00** |
+| C clean-corpus control | 0.562 | 0.942 | 1.00 |
+
+  Depth-3 poison tells the same story (C 0.030 → D variants 0.501).
+
+Reading:
+
+- **Learning upside, measured for the first time.** Under poison the
+  untrained router collapses (C first-hit 0.17 — the poisoned aggregate
+  wins almost every root hop); cold-path feedback teaches distrust of
+  the poisoned branch and recovers routing almost to clean-corpus
+  levels (D± δ=0.02: first-hit 1.00, R@10 0.514 vs clean 0.562).
+  Flat vector search does not recover at all (no feedback channel).
+- **δ=0.02 dominates the grid on both corpora** (≈C clean, best under
+  poison) — shipped default changed 0.05 → 0.02 (one-line, reversible;
+  bench remains arbiter). δ=0.05 kept as the "meaningful adaptation"
+  point if a deployment wants faster priors.
+- Caveats: poison is adversarial-synthetic (verbatim query texts, one
+  sink category) — it measures feedback-driven distrust in its cleanest
+  form, not real-world noise. Training hops are root-only (see depth
+  note). Stub embedder throughout.
