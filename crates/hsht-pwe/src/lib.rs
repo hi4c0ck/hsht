@@ -286,6 +286,36 @@ pub struct LearnParams {
     /// Exploration scale: an edge's materialized bonus is
     /// `explore/(1+samples)` (max at zero samples, decays with evidence).
     pub explore: f64,
+    /// Traffic regulator (cold path, applied on apply): winsorizes pours
+    /// of per-hop bursts within one apply batch and sheds excess mass
+    /// from hot branches. Passive-reactive; zero hot-path cost.
+    #[serde(default = "default_true")]
+    pub regulator: bool,
+    /// Per-hop per-batch event cap before pour damping kicks in.
+    #[serde(default = "default_burst_cap")]
+    pub burst_cap: u64,
+    /// Batch row-share above which a branch counts as hot and is shed.
+    #[serde(default = "default_hot_share")]
+    pub hot_share: f64,
+    /// Fraction of (m − seed) shed from a hot branch per apply.
+    #[serde(default = "default_hot_shed")]
+    pub hot_shed: f64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_burst_cap() -> u64 {
+    25
+}
+
+fn default_hot_share() -> f64 {
+    0.6
+}
+
+fn default_hot_shed() -> f64 {
+    0.1
 }
 
 impl Default for LearnParams {
@@ -295,6 +325,10 @@ impl Default for LearnParams {
             seed_mass: 1.0,
             forgetting: 0.01,
             explore: 0.5,
+            regulator: true,
+            burst_cap: 25,
+            hot_share: 0.6,
+            hot_shed: 0.1,
         }
     }
 }
@@ -745,13 +779,66 @@ impl PweStore {
         let (events, skipped) = read_events(&self.dir);
         let watermark = self.snapshot.applied_events;
         let pending: Vec<RouteEvent> = events.into_iter().filter(|e| e.seq > watermark).collect();
+        // Traffic regulator (cold path): damp per-hop bursts — a hop
+        // with more than `burst_cap` events in this batch pours only
+        // cap + sqrt(excess) effective events (sublinear in the burst).
+        let learn = self.snapshot.learn;
+        let mut damp: BTreeMap<(String, String), f64> = BTreeMap::new();
+        let mut hop_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+        if learn.regulator {
+            for ev in &pending {
+                for (from, to) in &ev.hops {
+                    *hop_counts.entry((from.clone(), to.clone())).or_insert(0) += 1;
+                }
+            }
+            for (hop, count) in &hop_counts {
+                let cap = usize::try_from(learn.burst_cap)
+                    .unwrap_or(usize::MAX)
+                    .max(1);
+                if *count > cap {
+                    let eff = cap as f64 + ((*count - cap) as f64).sqrt();
+                    damp.insert(hop.clone(), eff / *count as f64);
+                }
+            }
+        }
         let mut applied = 0usize;
         for ev in &pending {
             for (from, to) in &ev.hops {
-                self.apply_hop(from, to, ev.eval, ev.source);
+                let scale = damp
+                    .get(&(from.clone(), to.clone()))
+                    .copied()
+                    .unwrap_or(1.0);
+                self.apply_hop(from, to, ev.eval, ev.source, scale);
             }
             self.snapshot.applied_events = self.snapshot.applied_events.max(ev.seq);
             applied += 1;
+        }
+        // Hot-branch shed: a branch taking more than `hot_share` of its
+        // row's batch events (and at least 5) sheds `hot_shed` of its
+        // excess mass above seed — routing pressure redirects to cold
+        // siblings. Asymmetric by design: distrusted branches (m below
+        // seed) are never rehabilitated by the regulator.
+        if learn.regulator && applied > 0 {
+            let mut row_totals: BTreeMap<&str, usize> = BTreeMap::new();
+            for ((from, _), count) in &hop_counts {
+                *row_totals.entry(from.as_str()).or_insert(0) += *count;
+            }
+            for ((from, to), count) in &hop_counts {
+                let total = row_totals[from.as_str()];
+                let share = *count as f64 / total.max(1) as f64;
+                if share > learn.hot_share
+                    && *count >= 5
+                    && let Some(row) = self.snapshot.weights.get_mut(from.as_str())
+                    && let Some(e) = row.get_mut(to.as_str())
+                    && e.m > learn.seed_mass
+                {
+                    e.m += (learn.seed_mass - e.m) * learn.hot_shed;
+                    if e.m < 0.0 {
+                        e.m = 0.0;
+                    }
+                    e.p = squash(e.m);
+                }
+            }
         }
         if applied > 0 {
             self.snapshot.generation += 1;
@@ -765,11 +852,11 @@ impl PweStore {
         })
     }
 
-    fn apply_hop(&mut self, from: &str, to: &str, eval: f64, source: EvalSource) {
+    fn apply_hop(&mut self, from: &str, to: &str, eval: f64, source: EvalSource, pour_scale: f64) {
         let learn = self.snapshot.learn;
         let seed_prior = self.seed_prior;
         let seed_bonus = self.seed_bonus;
-        let pour = learn.delta * source.alpha_scale() * eval.clamp(-1.0, 1.0);
+        let pour = learn.delta * source.alpha_scale() * eval.clamp(-1.0, 1.0) * pour_scale;
         let row = self.snapshot.weights.entry(from.to_string()).or_default();
         // Forgetting toward the seed mass on this row, then pour. Masses
         // are independent per edge — no renormalization, no zero-sum:
@@ -1290,6 +1377,30 @@ mod tests {
             .and_then(|row| row.get(&t.r.to_string()))
             .map(|e| e.p as f64)
             .unwrap_or(0.0)
+    }
+
+    #[test]
+    fn regulator_damps_burst_and_sheds_hot_branch() {
+        let t = make_tree("regulator");
+        let mut store = PweStore::open(&t.cache).unwrap();
+        seed_uniform_row(&mut store, &t);
+        // 200 agent-tier +1 events on a->r in ONE apply batch (burst).
+        for i in 0..200 {
+            store
+                .record_event(RouteEventDraft {
+                    query: format!("spam {i}"),
+                    hops: vec![(t.a, t.r)],
+                    source: EvalSource::Agent,
+                    eval: 1.0,
+                })
+                .unwrap();
+        }
+        store.apply_pending().unwrap();
+        let p_burst = prior_p(&store, &t);
+        // Unregulated damped-by-nothing equilibrium here is p~0.589
+        // (m~1.43); winsorized pours + hot shed must sit well below.
+        assert!(p_burst < 0.56, "burst must be damped+shed: p={p_burst}");
+        assert!(p_burst > 0.5, "burst still teaches something: p={p_burst}");
     }
 
     #[test]
