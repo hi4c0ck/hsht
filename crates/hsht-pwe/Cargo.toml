@@ -8,6 +8,9 @@ homepage.workspace = true
 rust-version.workspace = true
 description = "HSHT learned routing (pee embedding): per-node content digests, cold-path weight learning, generation-pinned routing"
 
+[features]
+real-embed = ["dep:ort"]
+
 [dependencies]
 hsht-core.workspace = true
 hsht-graph.workspace = true
@@ -15,3 +18,7 @@ hsht-index.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true
+# Optional, bench-only (feature `real-embed`): local ONNX embedding model
+# for routing_compare --embed real. Never linked into the library build
+# unless the feature is enabled.
+ort = { version = "2.0.0-rc.15", features = ["download-binaries"], optional = true }

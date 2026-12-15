@@ -368,7 +368,7 @@ fn metrics(returned: &[NodeId], relevant: &BTreeSet<NodeId>) -> (f64, f64) {
 fn approach_flat(
     store: &PweStore,
     corpus: &Corpus,
-    emb: &HashEmbedder,
+    emb: &dyn Embedder,
     query: &str,
 ) -> Vec<NodeId> {
     let qv = emb.embed(query);
@@ -420,7 +420,7 @@ fn approach_static(corpus: &Corpus) -> Vec<NodeId> {
 fn approach_routed(
     store: &PweStore,
     corpus: &Corpus,
-    emb: &HashEmbedder,
+    emb: &dyn Embedder,
     q: &Query,
 ) -> (Vec<NodeId>, Option<NodeId>) {
     let res = store.route(
@@ -556,7 +556,7 @@ fn train_positive_only(store: &mut PweStore, corpus: &Corpus) {
 /// record. Applies run periodically during training (as a plugin/worker
 /// pair would), so later routes see evolved weights — true feedback loop,
 /// not a batch simulation.
-fn train_on_policy(store: &mut PweStore, corpus: &Corpus, emb: &HashEmbedder) {
+fn train_on_policy(store: &mut PweStore, corpus: &Corpus, emb: &dyn Embedder) {
     let mut rng = Lcg(11);
     let gen_before = store.generation();
     let attr_sets: [&str; 3] = ["black brown leather", "white fabric", "premium metal"];
@@ -610,7 +610,7 @@ fn eval_routed_phase(
     agg: &mut AggMap,
     store: &PweStore,
     corpus: &Corpus,
-    emb: &HashEmbedder,
+    emb: &dyn Embedder,
     queries: &[Query],
     approach: &str,
 ) {
@@ -622,6 +622,333 @@ fn eval_routed_phase(
         let (ret, chosen) = approach_routed(store, corpus, emb, q);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         record(agg, approach, split, &ret, &rel, Some(chosen == target), ms);
+    }
+}
+
+// --- approach GZ: kNN graph over embedding geometry + representative budget
+// (mirrors GraphRAG Zero's published shape: embedding-derived graph,
+// seed + neighborhood expansion, budget spread across clusters instead
+// of pure top-k. GZ discovers clusters statistically and is proprietary;
+// here authored top categories play the cluster role. First-hit is not
+// defined for GZ (no first hop) — recorded as None like B.)
+
+fn build_knn(corpus: &Corpus, store: &PweStore, k: usize) -> BTreeMap<NodeId, BTreeSet<NodeId>> {
+    let digests = &store.snapshot().digests;
+    let items: Vec<(NodeId, Vec<f32>)> = corpus
+        .items
+        .keys()
+        .filter_map(|id| digests.get(&id.to_string()).map(|d| (*id, d.vec.clone())))
+        .collect();
+    let mut adj: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+    for i in 0..items.len() {
+        let mut sims: Vec<(f32, usize)> = Vec::with_capacity(items.len().saturating_sub(1));
+        for j in 0..items.len() {
+            if j != i {
+                sims.push((cosine(&items[i].1, &items[j].1), j));
+            }
+        }
+        sims.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| items[a.1].0.to_urn().cmp(&items[b.1].0.to_urn()))
+        });
+        for &(_, j) in sims.iter().take(k) {
+            adj.entry(items[i].0).or_default().insert(items[j].0);
+            adj.entry(items[j].0).or_default().insert(items[i].0);
+        }
+    }
+    adj
+}
+
+fn approach_gz(
+    corpus: &Corpus,
+    store: &PweStore,
+    knn: &BTreeMap<NodeId, BTreeSet<NodeId>>,
+    emb: &dyn Embedder,
+    q: &Query,
+) -> Vec<NodeId> {
+    let qv = emb.embed(&q.text);
+    let digests = &store.snapshot().digests;
+    let sim: BTreeMap<NodeId, f32> = corpus
+        .items
+        .keys()
+        .map(|id| {
+            let s = digests
+                .get(&id.to_string())
+                .map(|d| cosine(&qv, &d.vec))
+                .unwrap_or(0.0);
+            (*id, s)
+        })
+        .collect();
+    let mut ranked: Vec<(f32, NodeId)> = sim.iter().map(|(id, s)| (*s, *id)).collect();
+    ranked.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.to_urn().cmp(&b.1.to_urn()))
+    });
+    let seeds: Vec<NodeId> = ranked.iter().take(3).map(|&(_, id)| id).collect();
+    // 2-hop expansion over the embedding-geometry graph.
+    let mut cand: BTreeSet<NodeId> = seeds.iter().copied().collect();
+    let mut frontier = seeds;
+    for _ in 0..2 {
+        let mut next = Vec::new();
+        for n in &frontier {
+            if let Some(ns) = knn.get(n) {
+                for m in ns {
+                    if cand.insert(*m) {
+                        next.push(*m);
+                    }
+                }
+            }
+        }
+        frontier = next;
+    }
+    // Representative allocation: round-robin across top categories,
+    // best-sim first within each cluster, clusters ordered by best sim.
+    let mut by_cluster: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for id in &cand {
+        if let Some((cat, _)) = corpus.items.get(id) {
+            by_cluster.entry(*cat).or_default().push(*id);
+        }
+    }
+    for v in by_cluster.values_mut() {
+        v.sort_by(|a, b| {
+            sim[b]
+                .partial_cmp(&sim[a])
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.to_urn().cmp(&b.to_urn()))
+        });
+    }
+    let mut clusters: Vec<NodeId> = by_cluster.keys().copied().collect();
+    clusters.sort_by(|a, b| {
+        let ba = by_cluster[a].first().map_or(0.0, |id| sim[id]);
+        let bb = by_cluster[b].first().map_or(0.0, |id| sim[id]);
+        bb.partial_cmp(&ba)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.to_urn().cmp(&b.to_urn()))
+    });
+    let mut out: Vec<NodeId> = Vec::new();
+    let mut taken: BTreeMap<NodeId, usize> = BTreeMap::new();
+    while out.len() < K {
+        let mut progressed = false;
+        for c in &clusters {
+            let i = taken.entry(*c).or_insert(0);
+            if let Some(id) = by_cluster[c].get(*i) {
+                out.push(*id);
+                *i += 1;
+                progressed = true;
+                if out.len() >= K {
+                    break;
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    out
+}
+
+// --- real local embedding model (feature `real-embed`, bench-only):
+// ONNX session + tokenizer from a model dir (model.onnx + vocab.txt),
+// mean pooling + L2 normalize (sentence-transformers MiniLM semantics).
+
+/// Minimal BERT WordPiece tokenizer (uncased) over `vocab.txt` —
+/// bench-grade: lowercase + whitespace/punctuation split, greedy
+/// longest-match with `##` continuations, `[UNK]` fallback. Avoids the
+/// `tokenizers` crate (its esaxx-rs C++ dep links MSVC /MT against
+/// ort's /MD binaries — LNK2038 on Windows).
+#[cfg(feature = "real-embed")]
+struct WordPieceTokenizer {
+    vocab: std::collections::HashMap<String, u32>,
+    unk_id: i64,
+    cls_id: i64,
+    sep_id: i64,
+}
+
+#[cfg(feature = "real-embed")]
+impl WordPieceTokenizer {
+    fn load(dir: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let text = std::fs::read_to_string(dir.join("vocab.txt"))?;
+        let mut vocab = std::collections::HashMap::new();
+        for (i, line) in text.lines().enumerate() {
+            vocab.insert(line.to_string(), i as u32);
+        }
+        let get = |t: &str| -> Result<i64, Box<dyn std::error::Error>> {
+            vocab
+                .get(t)
+                .map(|id| i64::from(*id))
+                .ok_or_else(|| format!("vocab.txt missing special token {t}").into())
+        };
+        let unk_id = get("[UNK]")?;
+        let cls_id = get("[CLS]")?;
+        let sep_id = get("[SEP]")?;
+        Ok(Self {
+            vocab,
+            unk_id,
+            cls_id,
+            sep_id,
+        })
+    }
+
+    /// (input_ids, attention_mask) for a single sequence.
+    fn encode(&self, text: &str) -> (Vec<i64>, Vec<i64>) {
+        let mut basics: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for ch in text.chars() {
+            let ch = ch.to_lowercase().next().unwrap_or(ch);
+            if ch.is_whitespace() {
+                if !cur.is_empty() {
+                    basics.push(std::mem::take(&mut cur));
+                }
+            } else if ch.is_alphanumeric() {
+                cur.push(ch);
+            } else {
+                if !cur.is_empty() {
+                    basics.push(std::mem::take(&mut cur));
+                }
+                basics.push(ch.to_string());
+            }
+        }
+        if !cur.is_empty() {
+            basics.push(cur);
+        }
+        let mut ids: Vec<i64> = vec![self.cls_id];
+        for tok in &basics {
+            if tok.chars().count() > 100 {
+                ids.push(self.unk_id);
+                continue;
+            }
+            let mut start = 0usize;
+            let mut word_ids: Vec<i64> = Vec::new();
+            let mut failed = false;
+            while start < tok.len() {
+                let mut end = tok.len();
+                let mut found: Option<i64> = None;
+                while start < end {
+                    let substr = &tok[start..end];
+                    let key = if start == 0 {
+                        substr.to_string()
+                    } else {
+                        format!("##{substr}")
+                    };
+                    if let Some(id) = self.vocab.get(&key) {
+                        found = Some(i64::from(*id));
+                        break;
+                    }
+                    end = tok[..end]
+                        .char_indices()
+                        .next_back()
+                        .map(|(i, _)| i)
+                        .unwrap_or(start);
+                }
+                match found {
+                    Some(id) => {
+                        word_ids.push(id);
+                        start = end;
+                    }
+                    None => {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if failed {
+                ids.push(self.unk_id);
+            } else {
+                ids.extend(word_ids);
+            }
+        }
+        ids.push(self.sep_id);
+        let mask = vec![1i64; ids.len()];
+        (ids, mask)
+    }
+}
+
+#[cfg(feature = "real-embed")]
+struct OnnxEmbedder {
+    session: std::sync::Mutex<ort::session::Session>,
+    // Declared after `session` so it drops after it (session borrows env).
+    _environment: ort::environment::Environment,
+    tokenizer: WordPieceTokenizer,
+    model_id: String,
+    dim: usize,
+}
+
+#[cfg(feature = "real-embed")]
+impl OnnxEmbedder {
+    fn load(dir: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let environment = ort::environment::init()
+            .with_name("hsht-routing-bench")
+            .build()?;
+        let session = ort::session::Session::builder(&environment)?
+            .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)?
+            .commit_from_file(dir.join("model.onnx"))?;
+        let tokenizer = WordPieceTokenizer::load(dir)?;
+        let model_id = format!(
+            "onnx:{}",
+            dir.file_name().and_then(|s| s.to_str()).unwrap_or("model")
+        );
+        let mut emb = Self {
+            session: std::sync::Mutex::new(session),
+            _environment: environment,
+            tokenizer,
+            model_id,
+            dim: 0,
+        };
+        emb.dim = emb.embed("probe").len();
+        Ok(emb)
+    }
+}
+
+#[cfg(feature = "real-embed")]
+impl Embedder for OnnxEmbedder {
+    fn embed(&self, text: &str) -> Vec<f32> {
+        let (ids, mask) = self.tokenizer.encode(text);
+        let n = ids.len().max(1);
+        let shape = [1usize, n];
+        let mk = |v: &[i64]| (shape, v.to_vec());
+        let types = vec![0i64; n];
+        let inputs = ort::inputs![
+            "input_ids" => ort::value::Tensor::from_array(mk(&ids)).expect("input_ids tensor"),
+            "attention_mask" => ort::value::Tensor::from_array(mk(&mask)).expect("mask tensor"),
+            "token_type_ids" => ort::value::Tensor::from_array(mk(&types)).expect("types tensor"),
+        ];
+        let data: Vec<f32> = {
+            let mut session = self.session.lock().expect("session lock");
+            let outputs = session.run(inputs).expect("onnx run");
+            outputs["last_hidden_state"]
+                .try_extract_tensor::<f32>()
+                .expect("last_hidden_state f32")
+                .1
+                .to_vec()
+        };
+        let dim = data.len() / n;
+        let mut pooled = vec![0f32; dim];
+        let mut denom = 0f32;
+        for t in 0..n {
+            let m = mask[t] as f32;
+            denom += m;
+            for d in 0..dim {
+                pooled[d] += m * data[t * dim + d];
+            }
+        }
+        let denom = denom.max(1e-9);
+        let mut norm = 0f32;
+        for v in &mut pooled {
+            *v /= denom;
+            norm += *v * *v;
+        }
+        let norm = norm.sqrt().max(1e-9);
+        pooled.iter().map(|v| v / norm).collect()
+    }
+
+    fn dim(&self) -> usize {
+        self.dim
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_id
     }
 }
 
@@ -647,15 +974,49 @@ fn main() {
         .and_then(|i| args.get(i + 1))
         .and_then(|s| s.parse().ok())
         .unwrap_or(PER_CATEGORY);
+    let embed_arg: Option<String> = args
+        .iter()
+        .position(|a| a == "--embed")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
+    let _model_dir: Option<String> = args
+        .iter()
+        .position(|a| a == "--model-dir")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
+    #[cfg(not(feature = "real-embed"))]
+    if embed_arg.as_deref() == Some("real") {
+        eprintln!("--embed real requires building with --features real-embed");
+        return;
+    }
     let corpus = build_corpus(depth, poison, categories, per_category);
-    let emb = HashEmbedder::default();
+    let emb_stub = HashEmbedder::default();
+    #[cfg(feature = "real-embed")]
+    let emb_real: Option<OnnxEmbedder> = if embed_arg.as_deref() == Some("real") {
+        let dir = _model_dir
+            .clone()
+            .expect("--embed real requires --model-dir <dir>");
+        Some(
+            OnnxEmbedder::load(std::path::Path::new(&dir))
+                .expect("load onnx embedder (model.onnx + tokenizer.json in dir)"),
+        )
+    } else {
+        None
+    };
+    #[cfg(feature = "real-embed")]
+    let emb: &dyn Embedder = emb_real
+        .as_ref()
+        .map_or(&emb_stub as &dyn Embedder, |e| e as &dyn Embedder);
+    #[cfg(not(feature = "real-embed"))]
+    let emb: &dyn Embedder = &emb_stub;
+    let model_id = emb.model_id().to_string();
     let queries = eval_queries();
 
     // Shared digests (identical for every approach): refresh once on the
     // base store; trained stores are opened on cloned indexes sharing the
     // same catalog/graph but isolated sidecars.
     let mut base = PweStore::open(&corpus.index.cache_dir).unwrap();
-    base.refresh_digests(&corpus.index, &emb).unwrap();
+    base.refresh_digests(&corpus.index, emb).unwrap();
 
     let mut agg: AggMap = BTreeMap::new();
 
@@ -666,7 +1027,7 @@ fn main() {
         let target = target_cat(&corpus, &q.theme);
 
         let t0 = Instant::now();
-        let ret_a = approach_flat(&base, &corpus, &emb, &q.text);
+        let ret_a = approach_flat(&base, &corpus, emb, &q.text);
         let ms_a = t0.elapsed().as_secs_f64() * 1000.0;
         let first_a = ret_a.first().map(|top| {
             Some(*top) == target
@@ -683,18 +1044,34 @@ fn main() {
         let ms_b = t0.elapsed().as_secs_f64() * 1000.0;
         record(&mut agg, "B static", split, &ret_b, &rel, None, ms_b);
     }
-    eval_routed_phase(&mut agg, &base, &corpus, &emb, &queries, "C routed-uniform");
+    eval_routed_phase(&mut agg, &base, &corpus, emb, &queries, "C routed-uniform");
+
+    // Phase 1b: GZ-style — kNN graph over embedding geometry (from base
+    // digests), seeds + 2-hop expansion, representative budget spread
+    // across authored top categories. Skipped above 8000 items (kNN is
+    // O(n^2) cosine in this bench harness).
+    if corpus.items.len() <= 8000 {
+        let knn = build_knn(&corpus, &base, 5);
+        for q in &queries {
+            let rel = ground_truth(&corpus, q);
+            let split: &'static str = if q.in_dist { "in-dist" } else { "ood" };
+            let t0 = Instant::now();
+            let ret_gz = approach_gz(&corpus, &base, &knn, emb, q);
+            let ms_gz = t0.elapsed().as_secs_f64() * 1000.0;
+            record(&mut agg, "GZ knn-repr", split, &ret_gz, &rel, None, ms_gz);
+        }
+    }
 
     // Phase 2a: D+ positive-only training on its own store.
     let idx_pos = index_with_cache(&corpus, "pos");
     let mut store_pos = PweStore::open(&idx_pos.cache_dir).unwrap();
-    store_pos.refresh_digests(&idx_pos, &emb).unwrap();
+    store_pos.refresh_digests(&idx_pos, emb).unwrap();
     train_positive_only(&mut store_pos, &corpus);
     eval_routed_phase(
         &mut agg,
         &store_pos,
         &corpus,
-        &emb,
+        emb,
         &queries,
         "D+ routed-pos",
     );
@@ -702,13 +1079,13 @@ fn main() {
     // Phase 2b: D± on-policy training on its own store.
     let idx_onp = index_with_cache(&corpus, "onp");
     let mut store_onp = PweStore::open(&idx_onp.cache_dir).unwrap();
-    store_onp.refresh_digests(&idx_onp, &emb).unwrap();
-    train_on_policy(&mut store_onp, &corpus, &emb);
+    store_onp.refresh_digests(&idx_onp, emb).unwrap();
+    train_on_policy(&mut store_onp, &corpus, emb);
     eval_routed_phase(
         &mut agg,
         &store_onp,
         &corpus,
-        &emb,
+        emb,
         &queries,
         "D± routed-onpolicy",
     );
@@ -723,13 +1100,13 @@ fn main() {
             delta,
             ..Default::default()
         });
-        store_g.refresh_digests(&idx_g, &emb).unwrap();
-        train_on_policy(&mut store_g, &corpus, &emb);
+        store_g.refresh_digests(&idx_g, emb).unwrap();
+        train_on_policy(&mut store_g, &corpus, emb);
         eval_routed_phase(
             &mut agg,
             &store_g,
             &corpus,
-            &emb,
+            emb,
             &queries,
             &format!("D± δ={delta}"),
         );
@@ -759,7 +1136,7 @@ fn main() {
             "{}",
             serde_json::to_string_pretty(&json!({
                 "k": K, "depth": depth, "poison": poison, "categories": categories,
-                "per_category": per_category,
+                "per_category": per_category, "embedder": model_id,
                 "rows": rows,
                 "generations": {
                     "C": base.generation(),
@@ -771,7 +1148,7 @@ fn main() {
         );
     } else {
         println!(
-            "routing compare (K={K}, depth={depth}, cats={categories}, per={per_category}, poison={poison}, synthetic ground truth, HashEmbedder stub)"
+            "routing compare (K={K}, depth={depth}, cats={categories}, per={per_category}, poison={poison}, synthetic ground truth, embedder={model_id})"
         );
         println!(
             "{:<18} {:>8} {:>5} {:>7} {:>7} {:>10} {:>9}",
