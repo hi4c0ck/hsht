@@ -487,3 +487,83 @@ Reading:
   stays 0.02 (clean parity + stub-poison best + real-poison near-best).
 - Latencies with MiniLM: flat ~6 ms, routed ~8 ms, GZ ~5.5 ms at bench
   scale (query embedding included; research-harness numbers, not SLAs).
+
+## Addendum 10 — per-category comparison (2026-12-15)
+
+`routing_compare` now aggregates per theme (3 queries/theme; cells are
+R@10/P@10/first-hit means). `--json` exposes them as `by_theme`.
+Granularity caveat: n=3 per theme — first-hit moves in thirds; treat
+per-theme deltas as directional, aggregates as the precise numbers.
+
+### Stub embedder, clean
+
+| theme | A flat | C routed-uniform | D± on-policy | GZ knn-repr |
+|---|---|---|---|---|
+| handbag | 0.50/0.93/1.00 | 0.53/1.00/1.00 | 0.53/1.00/1.00 | 0.11/0.20/— |
+| backpack | 0.44/0.63/1.00 | 0.54/0.97/1.00 | 0.54/0.97/1.00 | 0.08/0.17/— |
+| wallet | 0.40/0.60/1.00 | 0.52/0.97/1.00 | 0.52/0.97/1.00 | 0.11/0.20/— |
+| sneakers | 0.45/0.50/1.00 | 0.58/0.87/1.00 | 0.58/0.87/1.00 | 0.10/0.17/— |
+| jacket | 0.40/0.43/1.00 | 0.55/0.90/1.00 | 0.55/0.90/1.00 | 0.14/0.20/— |
+| watch | 0.38/0.53/1.00 | 0.58/0.93/1.00 | 0.58/0.93/1.00 | 0.13/0.20/— |
+| sunglasses | 0.37/0.60/0.67 | 0.62/1.00/1.00 | 0.62/1.00/1.00 | 0.12/0.20/— |
+| belt | 0.35/0.50/1.00 | 0.57/0.90/1.00 | 0.57/0.90/1.00 | 0.14/0.20/— |
+
+### Stub embedder, poison
+
+| theme | A flat | C routed-uniform | D± on-policy | GZ knn-repr |
+|---|---|---|---|---|
+| handbag | 0.20/0.47/0.00 | 0.00/0.00/0.00 | 0.53/1.00/1.00 | 0.11/0.20/— |
+| backpack | 0.14/0.27/0.00 | 0.00/0.00/0.00 | 0.54/0.97/1.00 | 0.10/0.17/— |
+| wallet | 0.17/0.37/0.00 | 0.00/0.00/0.00 | 0.52/0.97/1.00 | 0.06/0.17/— |
+| sneakers | 0.17/0.33/0.00 | 0.00/0.00/0.00 | 0.58/0.87/1.00 | 0.15/0.17/— |
+| jacket | 0.12/0.23/0.00 | 0.10/0.33/0.33 | 0.55/0.90/1.00 | 0.14/0.20/— |
+| watch | 0.21/0.40/0.00 | 0.00/0.00/0.00 | 0.58/0.93/1.00 | 0.15/0.17/— |
+| sunglasses | 0.22/0.90/1.00 | 0.24/1.00/1.00 | 0.24/1.00/1.00 | 0.13/0.53/— |
+| belt | 0.13/0.30/0.00 | 0.00/0.00/0.00 | 0.57/0.90/1.00 | 0.02/0.07/— |
+
+### MiniLM, clean
+
+| theme | A flat | C routed-uniform | D± on-policy | GZ knn-repr |
+|---|---|---|---|---|
+| handbag | 0.44/0.90/1.00 | 0.44/0.90/1.00 | 0.44/0.90/1.00 | 0.44/0.90/— |
+| backpack | 0.43/0.87/1.00 | 0.43/0.87/1.00 | 0.43/0.87/1.00 | 0.43/0.87/— |
+| wallet | 0.49/0.93/1.00 | 0.49/0.93/1.00 | 0.49/0.93/1.00 | 0.49/0.93/— |
+| sneakers | 0.58/0.87/1.00 | 0.58/0.87/1.00 | 0.58/0.87/1.00 | 0.52/0.83/— |
+| jacket | 0.51/0.87/1.00 | 0.51/0.87/1.00 | 0.51/0.87/1.00 | 0.46/0.83/— |
+| watch | 0.50/0.87/1.00 | 0.50/0.87/1.00 | 0.50/0.87/1.00 | 0.50/0.87/— |
+| sunglasses | 0.57/0.93/1.00 | 0.59/0.97/1.00 | 0.59/0.97/1.00 | 0.55/0.90/— |
+| belt | 0.46/0.80/1.00 | 0.48/0.83/1.00 | 0.48/0.83/1.00 | 0.46/0.80/— |
+
+### MiniLM, poison
+
+| theme | A flat | C routed-uniform | D± on-policy | GZ knn-repr |
+|---|---|---|---|---|
+| handbag | 0.38/0.77/1.00 | 0.44/0.90/1.00 | 0.44/0.90/1.00 | 0.31/0.63/— |
+| backpack | 0.29/0.60/0.00 | 0.43/0.87/1.00 | 0.43/0.87/1.00 | 0.10/0.23/— |
+| wallet | 0.40/0.73/1.00 | 0.37/0.60/0.67 | 0.49/0.93/1.00 | 0.39/0.70/— |
+| sneakers | 0.45/0.63/0.00 | 0.00/0.00/0.00 | 0.44/0.53/0.67 | 0.45/0.63/— |
+| jacket | 0.39/0.63/0.33 | 0.00/0.00/0.00 | 0.39/0.53/0.67 | 0.28/0.40/— |
+| watch | 0.43/0.67/0.33 | 0.00/0.00/0.00 | 0.37/0.53/0.67 | 0.43/0.67/— |
+| sunglasses | 0.24/1.00/1.00 | 0.24/1.00/1.00 | 0.24/1.00/1.00 | 0.23/0.97/— |
+| belt | 0.40/0.63/0.67 | 0.48/0.83/1.00 | 0.48/0.83/1.00 | 0.22/0.33/— |
+
+Reading:
+
+- **Clean**: routed/learned hold a perfect first hop on every theme
+  under both embedders; flat varies by theme on the stub (P@10 0.43
+  jacket … 0.93 handbag; sunglasses first-hit 0.67 its only miss). With
+  MiniLM the approaches nearly coincide per theme — on this corpus
+  shape, approach choice matters only under attack.
+- **Poison, stub**: untrained routed scores **exactly 0.00 R@10 on 6 of
+  8 themes** (the poisoned sunglasses aggregate wins those root hops
+  outright). On-policy learned restores every theme (first-hit 1.00 ×8,
+  R@10 0.52–0.58). Flat first-hit is 0.00 on 7 themes.
+- **Poison, MiniLM**: collapse is theme-selective — C dies on
+  sneakers/jacket/watch, survives handbag/backpack/belt. D± revives
+  the dead themes partially (first-hit 0.67, R@10 0.37–0.44). GZ is
+  theme-dependent: sneakers fine at flat level, backpack collapses
+  (0.10 — its seeds are poison-owned).
+- Artifact: the sunglasses row under poison is inflated for every
+  approach (planted items sit under sunglasses and satisfy the
+  theme-match rule; its R@10 ceiling is the planted+own relevant set,
+  hence 0.24 across approaches).
