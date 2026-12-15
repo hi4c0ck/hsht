@@ -441,6 +441,10 @@ pub struct RouteResult {
 
 // ------------------------------------------------------------------- store
 
+/// Append-only archive of applied events (audit trail). The hot log
+/// (`EVENTS_FILE`) holds only unapplied events between applies.
+const EVENTS_ARCHIVE_FILE: &str = "events.archive.jsonl";
+
 /// The pwe sidecar store: snapshot + expectations, rooted at
 /// `<cache_dir>/pwe/`. All state is derived — deleting the directory
 /// returns the pure static model (documents are never touched).
@@ -453,6 +457,10 @@ pub struct PweStore {
     seed_prior: f32,
     /// Precomputed seed exploration bonus (`explore/(1+0)`).
     seed_bonus: f32,
+    /// Next event seq, assigned from memory (recomputed once at open
+    /// from snapshot watermark + hot-log tail). Recording must never
+    /// re-read the log — that was O(n) per record, O(n²) overall.
+    next_seq: u64,
 }
 
 impl PweStore {
@@ -465,12 +473,16 @@ impl PweStore {
         let seed_prior = squash(snapshot.learn.seed_mass);
         let seed_bonus = snapshot.learn.explore as f32;
         let expectations = load_expectations(&dir);
+        let (events, _) = read_events(&dir);
+        let max_in_log = events.iter().map(|e| e.seq).max().unwrap_or(0);
+        let next_seq = snapshot.applied_events.max(max_in_log) + 1;
         Ok(Self {
             dir,
             snapshot,
             expectations,
             seed_prior,
             seed_bonus,
+            next_seq,
         })
     }
 
@@ -742,12 +754,14 @@ impl PweStore {
     }
 
     /// Append one event to the log. Returns its assigned seq.
-    /// Single-writer assumption (stage 1): seq = line count + 1.
+    /// Single-writer assumption (stage 1): seq from the in-memory
+    /// counter (recomputed once at open) — recording never re-reads
+    /// the log, so appends stay O(1) at any log size.
     pub fn record_event(&mut self, draft: RouteEventDraft) -> Result<u64> {
         std::fs::create_dir_all(&self.dir)?;
         let path = self.dir.join(EVENTS_FILE);
-        let existing = std::fs::read_to_string(&path).unwrap_or_default();
-        let seq = existing.lines().filter(|l| !l.trim().is_empty()).count() as u64 + 1;
+        let seq = self.next_seq;
+        self.next_seq += 1;
         let ev = RouteEvent {
             seq,
             ts_ms: now_ms(),
@@ -769,6 +783,40 @@ impl PweStore {
             .open(&path)?;
         writeln!(f, "{line}")?;
         Ok(seq)
+    }
+
+    /// Move just-applied events from the hot log into the append-only
+    /// archive (audit trail for provenance/replay), then truncate the
+    /// hot log to events past the watermark. Idempotent: a crash
+    /// between publish and compaction re-applies nothing (watermark
+    /// filter) and compacts on the next apply.
+    fn compact_log(&self, applied_events: &[RouteEvent]) -> Result<()> {
+        use std::io::Write as _;
+        let archive_path = self.dir.join(EVENTS_ARCHIVE_FILE);
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&archive_path)?;
+        for ev in applied_events {
+            let line = serde_json::to_string(ev)
+                .map_err(|e| Error::InvalidBody(format!("event serializes: {e}")))?;
+            writeln!(f, "{line}")?;
+        }
+        f.flush()?;
+        drop(f);
+        let hot_path = self.dir.join(EVENTS_FILE);
+        let (remaining, _) = read_events(&self.dir);
+        let watermark = self.snapshot.applied_events;
+        let mut buf = String::new();
+        for ev in remaining.iter().filter(|e| e.seq > watermark) {
+            buf.push_str(
+                &serde_json::to_string(ev)
+                    .map_err(|e| Error::InvalidBody(format!("event serializes: {e}")))?,
+            );
+            buf.push('\n');
+        }
+        std::fs::write(&hot_path, buf)?;
+        Ok(())
     }
 
     /// Cold path: drain unapplied events in seq order, pour additive trust
@@ -843,6 +891,7 @@ impl PweStore {
         if applied > 0 {
             self.snapshot.generation += 1;
             self.publish()?;
+            self.compact_log(&pending)?;
         }
         Ok(ApplyReport {
             applied,
@@ -1377,6 +1426,39 @@ mod tests {
             .and_then(|row| row.get(&t.r.to_string()))
             .map(|e| e.p as f64)
             .unwrap_or(0.0)
+    }
+
+    #[test]
+    fn log_compaction_archives_applied_and_seq_stays_monotonic() {
+        let t = make_tree("logcompact");
+        let mut store = PweStore::open(&t.cache).unwrap();
+        seed_uniform_row(&mut store, &t);
+        for i in 0..3 {
+            let seq = store
+                .record_event(RouteEventDraft {
+                    query: format!("q{i}"),
+                    hops: vec![(t.a, t.r)],
+                    source: EvalSource::User,
+                    eval: 1.0,
+                })
+                .unwrap();
+            assert_eq!(seq, i + 1);
+        }
+        store.apply_pending().unwrap();
+        let pwe = t.cache.join(PWE_DIR);
+        let hot = std::fs::read_to_string(pwe.join(EVENTS_FILE)).unwrap_or_default();
+        assert_eq!(hot.lines().count(), 0, "hot log truncated after apply");
+        let archive = std::fs::read_to_string(pwe.join(EVENTS_ARCHIVE_FILE)).unwrap_or_default();
+        assert_eq!(archive.lines().count(), 3, "applied events archived");
+        let seq = store
+            .record_event(RouteEventDraft {
+                query: "q3".to_string(),
+                hops: vec![(t.a, t.r)],
+                source: EvalSource::User,
+                eval: 1.0,
+            })
+            .unwrap();
+        assert_eq!(seq, 4, "seq stays monotonic across compaction");
     }
 
     #[test]
