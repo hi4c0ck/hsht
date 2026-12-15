@@ -44,12 +44,8 @@ pub const EVENTS_FILE: &str = "events.jsonl";
 /// Optional hand-editable expectation/multiplier config.
 pub const EXPECTATIONS_FILE: &str = "expectations.json";
 
-/// Base learning rate of the multiplicative cold-path update.
-pub const ALPHA_BASE: f64 = 0.10;
-/// Forgetting pull toward the uniform seed, per applied hop.
-pub const FORGETTING_LAMBDA: f64 = 0.01;
-/// Weight floor: a child never reaches exactly zero (exploration stays alive).
-pub const WEIGHT_FLOOR: f64 = 1e-6;
+// Learning constants live in `LearnParams` (persisted per snapshot,
+// bench-calibrated) — see its definition near `WeightsSnapshot`.
 /// A hop counts as "saturated" once it has at least this many applied samples.
 pub const SATURATION_SAMPLES: u64 = 3;
 
@@ -242,13 +238,61 @@ pub struct WeightsSnapshot {
     pub generation: u64,
     /// NodeId (bare UUID) → digest.
     pub digests: BTreeMap<String, DigestEntry>,
-    /// from-id → to-id → local prior weight (row locally normalized to Σ=1
-    /// after every applied event).
-    pub weights: BTreeMap<String, BTreeMap<String, f64>>,
+    /// from-id → to-id → independent trust state. Masses are **not**
+    /// normalized across siblings: each edge's value tracks how reliable
+    /// content through it has proven (fat nodes are normal and meaningful),
+    /// and negative feedback can drive an edge's mass to zero — strong,
+    /// uncapped distrust is a feature, not a failure mode.
+    pub weights: BTreeMap<String, BTreeMap<String, EdgeWeight>>,
     /// "from->to" (bare UUIDs) → applied sample count.
     pub samples: BTreeMap<String, u64>,
     /// High-water mark of applied event seqs.
     pub applied_events: u64,
+    /// Learning parameters in effect for this snapshot (bench-calibrated).
+    #[serde(default)]
+    pub learn: LearnParams,
+}
+
+/// One directed edge's learned trust state: accumulated mass `m`
+/// (unbounded, additive) and its precomputed squashed prior
+/// `p = m/(1+m)` ∈ [0,1). `p` is materialized at apply/publish time so
+/// the hot path performs no division or transcendentals.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgeWeight {
+    pub m: f64,
+    pub p: f32,
+}
+
+/// Cold-path learning parameters. Defaults are starting points for bench
+/// calibration (`routing_compare`), not tuned truths.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LearnParams {
+    /// Mass poured per unit eval (before tier scaling).
+    pub delta: f64,
+    /// Mass of a never-observed edge; its prior is `squash(seed_mass)`.
+    pub seed_mass: f64,
+    /// Forgetting pull toward `seed_mass` per applied hop on the same row.
+    pub forgetting: f64,
+}
+
+impl Default for LearnParams {
+    fn default() -> Self {
+        Self {
+            delta: 0.25,
+            seed_mass: 1.0,
+            forgetting: 0.01,
+        }
+    }
+}
+
+/// Saturating map [0,∞) → [0,1): Möbius squash `m/(1+m)`. Cold path only
+/// (results are stored per edge); deep distrust (m→0) stays expressible.
+fn squash(m: f64) -> f32 {
+    if m <= 0.0 {
+        0.0
+    } else {
+        (m / (1.0 + m)) as f32
+    }
 }
 
 /// Routing knobs. Defaults: follow `@sub` edges, depth 6, beam 2,
@@ -259,6 +303,11 @@ pub struct RouteOptions {
     pub beam: usize,
     pub kinds: Vec<RelationshipKind>,
     pub no_match_eps: f32,
+    /// Pairwise-tournament uncertainty threshold: a hop whose chosen
+    /// score share `s/(s1+s2)` against the runner-up sibling falls below
+    /// this is flagged uncertain (the system is allowed to be unsure —
+    /// vague/relational queries are a normal mode, not a failure).
+    pub uncertainty_margin: f64,
 }
 
 impl Default for RouteOptions {
@@ -268,6 +317,7 @@ impl Default for RouteOptions {
             beam: 2,
             kinds: vec![RelationshipKind::Sub],
             no_match_eps: 0.02,
+            uncertainty_margin: 0.65,
         }
     }
 }
@@ -283,6 +333,11 @@ pub struct HopScore {
     pub multiplier: f64,
     pub score: f64,
     pub samples: u64,
+    /// Pairwise tournament margin against the runner-up sibling:
+    /// `score/(score1+score2)` (0.5 = dead heat, ~1.0 = uncontested).
+    pub margin: f64,
+    /// True when `margin` is below the uncertainty threshold.
+    pub uncertain: bool,
 }
 
 /// Result of a route query, pinned to the snapshot generation it read.
@@ -303,6 +358,9 @@ pub struct RouteResult {
     /// True when any hop on the path has fewer than
     /// [`SATURATION_SAMPLES`] applied samples (still learning).
     pub saturating: bool,
+    /// True when any hop on the path was pairwise-close (margin below
+    /// threshold): the route is a best guess, honestly flagged.
+    pub uncertain: bool,
     /// True when no child matched the query well enough to descend.
     pub unmatched: bool,
 }
@@ -317,6 +375,8 @@ pub struct PweStore {
     dir: PathBuf,
     snapshot: WeightsSnapshot,
     expectations: Vec<ExpectationRule>,
+    /// Precomputed `squash(learn.seed_mass)` — hot path never divides.
+    seed_prior: f32,
 }
 
 impl PweStore {
@@ -325,10 +385,14 @@ impl PweStore {
     /// previous generation if the current file is missing/corrupt.
     pub fn open(cache_dir: &Path) -> Result<Self> {
         let dir = cache_dir.join(PWE_DIR);
+        let snapshot = load_snapshot(&dir);
+        let seed_prior = squash(snapshot.learn.seed_mass);
+        let expectations = load_expectations(&dir);
         Ok(Self {
-            dir: dir.clone(),
-            snapshot: load_snapshot(&dir),
-            expectations: load_expectations(&dir),
+            dir,
+            snapshot,
+            expectations,
+            seed_prior,
         })
     }
 
@@ -345,6 +409,18 @@ impl PweStore {
     /// Read-only access to the current snapshot.
     pub fn snapshot(&self) -> &WeightsSnapshot {
         &self.snapshot
+    }
+
+    /// Learning parameters in effect.
+    pub fn learn_params(&self) -> LearnParams {
+        self.snapshot.learn
+    }
+
+    /// Replace learning parameters (bench calibration); persisted on the
+    /// next publish.
+    pub fn set_learn_params(&mut self, learn: LearnParams) {
+        self.snapshot.learn = learn;
+        self.seed_prior = squash(learn.seed_mass);
     }
 
     /// (Re)compute digests for nodes whose catalog content fingerprint or
@@ -420,6 +496,7 @@ impl PweStore {
             path_score: 0.0,
             complete: false,
             saturating: false,
+            uncertain: false,
             unmatched: true,
         };
         if qvec.iter().all(|x| *x == 0.0) {
@@ -464,11 +541,10 @@ impl PweStore {
                     ));
                     continue;
                 }
-                let n = children.len() as f64;
                 let mut scored: Vec<(NodeId, HopScore)> = Vec::with_capacity(sims.len());
                 for (child, sim) in &sims {
                     let disc = sim - mean;
-                    let prior = self.prior(item.node, *child, n);
+                    let prior = self.prior(item.node, *child);
                     let mult = self.multiplier(item.node, *child, &qtokens);
                     let score = prior * (1.0 + disc as f64) * mult;
                     scored.push((
@@ -482,6 +558,8 @@ impl PweStore {
                             multiplier: mult,
                             score,
                             samples: self.samples(item.node, *child),
+                            margin: 0.0,
+                            uncertain: false,
                         },
                     ));
                 }
@@ -492,7 +570,14 @@ impl PweStore {
                         .unwrap_or(Ordering::Equal)
                         .then_with(|| a.0.to_urn().cmp(&b.0.to_urn()))
                 });
-                for (child, hop) in scored.into_iter().take(beam) {
+                // Pairwise tournament margin against the runner-up: the
+                // winner's weighted share of the top-two pair. Close pair
+                // ⇒ uncertain hop (honest best guess, flagged as such).
+                let s1 = scored.first().map(|(_, h)| h.score).unwrap_or(0.0);
+                let s2 = scored.get(1).map(|(_, h)| h.score).unwrap_or(0.0);
+                for (child, mut hop) in scored.into_iter().take(beam) {
+                    hop.margin = hop.score / (s1 + s2).max(1e-12);
+                    hop.uncertain = hop.margin < opts.uncertainty_margin;
                     let mut hops = item.hops.clone();
                     let step = hop.score.max(1e-9).ln();
                     hops.push(hop);
@@ -548,6 +633,7 @@ impl PweStore {
             path_score: geomean(&w),
             complete: !w.missing_digest && !unmatched,
             saturating: w.hops.iter().any(|h| h.samples < SATURATION_SAMPLES),
+            uncertain: w.hops.iter().any(|h| h.uncertain),
             unmatched,
             hops: w.hops,
         }
@@ -583,8 +669,8 @@ impl PweStore {
         Ok(seq)
     }
 
-    /// Cold path: drain unapplied events in seq order, apply multiplicative
-    /// updates with forgetting toward the uniform seed, publish a new
+    /// Cold path: drain unapplied events in seq order, pour additive trust
+    /// mass (tier-scaled) with forgetting toward the seed, publish a new
     /// generation (previous generation retained). No-op (no publish) when
     /// nothing is pending.
     pub fn apply_pending(&mut self) -> Result<ApplyReport> {
@@ -612,38 +698,35 @@ impl PweStore {
     }
 
     fn apply_hop(&mut self, from: &str, to: &str, eval: f64, source: EvalSource) {
-        let alpha = ALPHA_BASE * source.alpha_scale() * eval.clamp(-1.0, 1.0);
+        let learn = self.snapshot.learn;
+        let seed_prior = self.seed_prior;
+        let pour = learn.delta * source.alpha_scale() * eval.clamp(-1.0, 1.0);
         let row = self.snapshot.weights.entry(from.to_string()).or_default();
-        let uniform = 1.0 / (row.len() as f64 + 1.0).max(1.0);
-        let cur = row.get(to).copied().unwrap_or(uniform);
-        row.insert(to.to_string(), (cur * (1.0 + alpha)).max(WEIGHT_FLOOR));
-        // Forgetting toward the uniform seed over current row keys, then
-        // local renormalization (the only normalization that exists).
-        let seed = 1.0 / row.len().max(1) as f64;
-        let mut sum = 0.0f64;
-        for v in row.values_mut() {
-            *v = (1.0 - FORGETTING_LAMBDA) * *v + FORGETTING_LAMBDA * seed;
-            sum += *v;
+        // Forgetting toward the seed mass on this row, then pour. Masses
+        // are independent per edge — no renormalization, no zero-sum:
+        // sibling success never suppresses a rare sibling, and deep
+        // distrust (mass → 0) stays expressible.
+        for e in row.values_mut() {
+            e.m = learn.seed_mass + (e.m - learn.seed_mass) * (1.0 - learn.forgetting);
+            e.p = squash(e.m);
         }
-        if sum > 0.0 {
-            for v in row.values_mut() {
-                *v /= sum;
-            }
-        }
+        let e = row.entry(to.to_string()).or_insert(EdgeWeight {
+            m: learn.seed_mass,
+            p: seed_prior,
+        });
+        e.m = (e.m + pour).max(0.0);
+        e.p = squash(e.m);
         let key = format!("{from}->{to}");
         *self.snapshot.samples.entry(key).or_insert(0) += 1;
     }
 
-    fn prior(&self, from: NodeId, to: NodeId, n_children: f64) -> f64 {
-        if n_children <= 0.0 {
-            return 0.0;
-        }
+    fn prior(&self, from: NodeId, to: NodeId) -> f64 {
         if let Some(row) = self.snapshot.weights.get(&from.to_string())
-            && let Some(w) = row.get(&to.to_string())
+            && let Some(e) = row.get(&to.to_string())
         {
-            return (*w).max(WEIGHT_FLOOR);
+            return e.p as f64;
         }
-        1.0 / n_children
+        self.seed_prior as f64
     }
 
     fn samples(&self, from: NodeId, to: NodeId) -> u64 {
@@ -908,11 +991,15 @@ mod tests {
         let mut store = open_with_digests(&t);
         // refs historically dominant (0.97) — must beat production's better
         // raw similarity on a neutral query.
+        let ew = |p: f64| EdgeWeight {
+            m: p / (1.0 - p),
+            p: p as f32,
+        };
         let mut row = BTreeMap::new();
-        row.insert(t.s.to_string(), 0.01);
-        row.insert(t.r.to_string(), 0.97);
-        row.insert(t.p.to_string(), 0.01);
-        row.insert(t.u.to_string(), 0.01);
+        row.insert(t.s.to_string(), ew(0.01));
+        row.insert(t.r.to_string(), ew(0.97));
+        row.insert(t.p.to_string(), ew(0.01));
+        row.insert(t.u.to_string(), ew(0.01));
         store.snapshot.weights.insert(t.a.to_string(), row);
         let emb = HashEmbedder::default();
         let res = store.route(
@@ -1011,20 +1098,21 @@ mod tests {
     }
 
     fn seed_uniform_row(store: &mut PweStore, t: &Tree) {
+        // Seed mass 1.0 on every edge (prior 0.5) — the neutral start.
         let mut row = BTreeMap::new();
         for c in [t.s, t.r, t.p, t.u] {
-            row.insert(c.to_string(), 0.25);
+            row.insert(c.to_string(), EdgeWeight { m: 1.0, p: 0.5 });
         }
         store.snapshot.weights.insert(t.a.to_string(), row);
     }
 
-    fn weight_of(store: &PweStore, t: &Tree) -> f64 {
+    fn prior_p(store: &PweStore, t: &Tree) -> f64 {
         store
             .snapshot()
             .weights
             .get(&t.a.to_string())
             .and_then(|row| row.get(&t.r.to_string()))
-            .copied()
+            .map(|e| e.p as f64)
             .unwrap_or(0.0)
     }
 
@@ -1059,17 +1147,25 @@ mod tests {
         let rep2 = agent_store.apply_pending().unwrap();
         assert_eq!(rep2.applied, 1);
 
-        let w_user = weight_of(&user_store, &t1);
-        let w_agent = weight_of(&agent_store, &t2);
+        let p_user = prior_p(&user_store, &t1);
+        let p_agent = prior_p(&agent_store, &t2);
         assert!(
-            w_user > w_agent,
-            "user tier must move weights more: user={w_user} agent={w_agent}"
+            p_user > p_agent,
+            "user tier must move priors more: user={p_user} agent={p_agent}"
         );
-        assert!(w_agent > 0.25, "agent tier still reinforces: {w_agent}");
+        assert!(
+            p_agent > 0.5,
+            "agent tier still reinforces above seed: {p_agent}"
+        );
+        // No zero-sum coupling: untouched siblings stay exactly at seed
+        // (success on one edge never suppresses its siblings).
         for (store, t) in [(&user_store, &t1), (&agent_store, &t2)] {
             let row = store.snapshot().weights.get(&t.a.to_string()).unwrap();
-            let sum: f64 = row.values().sum();
-            assert!((sum - 1.0).abs() < 1e-9, "row must stay normalized: {sum}");
+            for c in [&t.s, &t.p, &t.u] {
+                let e = row.get(&c.to_string()).unwrap();
+                assert_eq!(e.p, 0.5, "sibling must stay at seed prior");
+                assert!((e.m - 1.0).abs() < 1e-9, "sibling mass at seed: {}", e.m);
+            }
         }
         // Re-apply is a no-op (high-water mark).
         let rep = user_store.apply_pending().unwrap();

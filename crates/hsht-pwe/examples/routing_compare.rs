@@ -9,7 +9,9 @@
 //!   (60% backpack / 20% handbag) — the collapse regime;
 //! - D± `routed-onpolicy`: after on-policy training with outcome feedback
 //!   (eval = +1 iff the routed category matches the query theme, 10% noise)
-//!   over the same biased query stream — the realistic regime.
+//!   over the same biased query stream — the realistic regime;
+//! - D± `routed-onpolicy δ=0.05`: same as D± with a gentler pour rate
+//!   (calibration probe: smaller delta vs root-hop relevance contrast).
 //!
 //! Ground truth is rule-defined by construction (theme match + attribute
 //! token overlap) — this measures retrieval *strategy*, not human semantic
@@ -571,6 +573,26 @@ fn main() {
         "D± routed-onpolicy",
     );
 
+    // Phase 2c: D± with gentle delta (calibration probe — does a smaller
+    // pour rate avoid the OOD collapse, or is the root-hop relevance
+    // contrast itself the binding constraint?).
+    let idx_gentle = index_with_cache(&corpus, "gentle");
+    let mut store_gentle = PweStore::open(&idx_gentle.cache_dir).unwrap();
+    store_gentle.set_learn_params(hsht_pwe::LearnParams {
+        delta: 0.05,
+        ..Default::default()
+    });
+    store_gentle.refresh_digests(&idx_gentle, &emb).unwrap();
+    train_on_policy(&mut store_gentle, &corpus, &emb);
+    eval_routed_phase(
+        &mut agg,
+        &store_gentle,
+        &corpus,
+        &emb,
+        &queries,
+        "D± δ=0.05",
+    );
+
     if json_out {
         let mut rows = Vec::new();
         for (approach, splits) in &agg {
@@ -600,6 +622,7 @@ fn main() {
                     "C": base.generation(),
                     "D+": store_pos.generation(),
                     "D±": store_onp.generation(),
+                    "D± δ=0.05": store_gentle.generation(),
                 }
             }))
             .unwrap()

@@ -16,7 +16,7 @@
 use hsht_core::{NodeId, Relationship, RelationshipKind};
 use hsht_graph::{Declarations, Graph, GraphBuilder};
 use hsht_index::{Catalog, CatalogNode, Index};
-use hsht_pwe::{EvalSource, HashEmbedder, PweStore, RouteEventDraft, RouteOptions};
+use hsht_pwe::{EdgeWeight, EvalSource, HashEmbedder, PweStore, RouteEventDraft, RouteOptions};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -273,11 +273,15 @@ fn scenario_checks() -> Vec<(String, bool, String)> {
     // S2: skewed learned prior (backpack 0.97 in the snapshot) steers the
     // same query away from the semantic winner.
     let backpack = corpus.categories[1];
-    let mut row: BTreeMap<String, f64> = BTreeMap::new();
+    let mut row: BTreeMap<String, EdgeWeight> = BTreeMap::new();
     for c in &corpus.categories {
+        let p = if *c == backpack { 0.97 } else { 0.03 / 7.0 };
         row.insert(
             c.to_string(),
-            if *c == backpack { 0.97 } else { 0.03 / 7.0 },
+            EdgeWeight {
+                m: p / (1.0 - p),
+                p: p as f32,
+            },
         );
     }
     // Inject through a fresh store snapshot by re-opening after hand-write.
