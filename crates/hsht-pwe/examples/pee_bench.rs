@@ -281,6 +281,7 @@ fn scenario_checks() -> Vec<(String, bool, String)> {
             EdgeWeight {
                 m: p / (1.0 - p),
                 p: p as f32,
+                bonus: 0.0,
             },
         );
     }

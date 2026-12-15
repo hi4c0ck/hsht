@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Subdirectory of the index cache holding all pwe state.
@@ -266,6 +267,10 @@ pub struct WeightsSnapshot {
 pub struct EdgeWeight {
     pub m: f64,
     pub p: f32,
+    /// Materialized exploration bonus (cold path): `explore/(1+samples)`.
+    /// Hot routing only reads it — no sqrt/log/division per hop.
+    #[serde(default)]
+    pub bonus: f32,
 }
 
 /// Cold-path learning parameters. Defaults are starting points for bench
@@ -278,6 +283,9 @@ pub struct LearnParams {
     pub seed_mass: f64,
     /// Forgetting pull toward `seed_mass` per applied hop on the same row.
     pub forgetting: f64,
+    /// Exploration scale: an edge's materialized bonus is
+    /// `explore/(1+samples)` (max at zero samples, decays with evidence).
+    pub explore: f64,
 }
 
 impl Default for LearnParams {
@@ -286,6 +294,7 @@ impl Default for LearnParams {
             delta: 0.25,
             seed_mass: 1.0,
             forgetting: 0.01,
+            explore: 0.5,
         }
     }
 }
@@ -298,6 +307,26 @@ fn squash(m: f64) -> f32 {
     } else {
         (m / (1.0 + m)) as f32
     }
+}
+
+/// `exp(x)` for x ∈ [−3, 3] via a 1024-entry table built once
+/// (nearest entry; step ≈0.006, far below embedder noise). Routing
+/// relevance sharpness uses this so the hot path never calls libm
+/// transcendentals — table loads and multiplies only.
+fn exp_lut(x: f64) -> f64 {
+    const N: usize = 1024;
+    static TABLE: OnceLock<[f32; N]> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut t = [0f32; N];
+        for (i, v) in t.iter_mut().enumerate() {
+            let xv = -3.0 + 6.0 * (i as f64) / (N - 1) as f64;
+            *v = xv.exp() as f32;
+        }
+        t
+    });
+    let clamped = x.clamp(-3.0, 3.0);
+    let idx = (((clamped + 3.0) / 6.0) * (N - 1) as f64).round() as usize;
+    table[idx.min(N - 1)] as f64
 }
 
 /// Routing knobs. Defaults: follow `@sub` edges, depth 6, beam 2,
@@ -313,6 +342,11 @@ pub struct RouteOptions {
     /// this is flagged uncertain (the system is allowed to be unsure —
     /// vague/relational queries are a normal mode, not a failure).
     pub uncertainty_margin: f64,
+    /// Relevance sharpness: the discriminative-relevance factor is
+    /// `exp(rel_sharpness · disc)` (table-lookup, hot-path cheap) instead
+    /// of the linear `1 + disc`, so a strong contrast can outweigh a
+    /// saturated prior at the root hop.
+    pub rel_sharpness: f32,
 }
 
 impl Default for RouteOptions {
@@ -323,6 +357,7 @@ impl Default for RouteOptions {
             kinds: vec![RelationshipKind::Sub],
             no_match_eps: 0.02,
             uncertainty_margin: 0.65,
+            rel_sharpness: 2.0,
         }
     }
 }
@@ -382,6 +417,8 @@ pub struct PweStore {
     expectations: Vec<ExpectationRule>,
     /// Precomputed `squash(learn.seed_mass)` — hot path never divides.
     seed_prior: f32,
+    /// Precomputed seed exploration bonus (`explore/(1+0)`).
+    seed_bonus: f32,
 }
 
 impl PweStore {
@@ -392,12 +429,14 @@ impl PweStore {
         let dir = cache_dir.join(PWE_DIR);
         let snapshot = load_snapshot(&dir);
         let seed_prior = squash(snapshot.learn.seed_mass);
+        let seed_bonus = snapshot.learn.explore as f32;
         let expectations = load_expectations(&dir);
         Ok(Self {
             dir,
             snapshot,
             expectations,
             seed_prior,
+            seed_bonus,
         })
     }
 
@@ -426,6 +465,7 @@ impl PweStore {
     pub fn set_learn_params(&mut self, learn: LearnParams) {
         self.snapshot.learn = learn;
         self.seed_prior = squash(learn.seed_mass);
+        self.seed_bonus = learn.explore as f32;
     }
 
     /// (Re)compute subtree-aggregate digests. Only subtrees whose recursive
@@ -571,9 +611,10 @@ impl PweStore {
                 let mut scored: Vec<(NodeId, HopScore)> = Vec::with_capacity(sims.len());
                 for (child, sim) in &sims {
                     let disc = sim - mean;
-                    let prior = self.prior(item.node, *child);
+                    let (prior, bonus) = self.prior_bonus(item.node, *child);
                     let mult = self.multiplier(item.node, *child, &qtokens);
-                    let score = prior * (1.0 + disc as f64) * mult;
+                    let rel = exp_lut(f64::from(opts.rel_sharpness) * disc as f64);
+                    let score = prior * rel * mult * (1.0 + bonus);
                     scored.push((
                         *child,
                         HopScore {
@@ -727,6 +768,7 @@ impl PweStore {
     fn apply_hop(&mut self, from: &str, to: &str, eval: f64, source: EvalSource) {
         let learn = self.snapshot.learn;
         let seed_prior = self.seed_prior;
+        let seed_bonus = self.seed_bonus;
         let pour = learn.delta * source.alpha_scale() * eval.clamp(-1.0, 1.0);
         let row = self.snapshot.weights.entry(from.to_string()).or_default();
         // Forgetting toward the seed mass on this row, then pour. Masses
@@ -740,20 +782,38 @@ impl PweStore {
         let e = row.entry(to.to_string()).or_insert(EdgeWeight {
             m: learn.seed_mass,
             p: seed_prior,
+            bonus: seed_bonus,
         });
         e.m = (e.m + pour).max(0.0);
         e.p = squash(e.m);
         let key = format!("{from}->{to}");
         *self.snapshot.samples.entry(key).or_insert(0) += 1;
+        // Materialize exploration bonuses for this row (cold path): hot
+        // routing only reads them — O(fan-out) loads, no transcendentals.
+        let mut bonuses: BTreeMap<String, f32> = BTreeMap::new();
+        if let Some(r) = self.snapshot.weights.get(from) {
+            for to_id in r.keys() {
+                let skey = format!("{from}->{to_id}");
+                let n = self.snapshot.samples.get(&skey).copied().unwrap_or(0);
+                bonuses.insert(to_id.clone(), (learn.explore / (1.0 + n as f64)) as f32);
+            }
+        }
+        if let Some(r) = self.snapshot.weights.get_mut(from) {
+            for (to_id, e) in r.iter_mut() {
+                if let Some(b) = bonuses.get(to_id) {
+                    e.bonus = *b;
+                }
+            }
+        }
     }
 
-    fn prior(&self, from: NodeId, to: NodeId) -> f64 {
+    fn prior_bonus(&self, from: NodeId, to: NodeId) -> (f64, f64) {
         if let Some(row) = self.snapshot.weights.get(&from.to_string())
             && let Some(e) = row.get(&to.to_string())
         {
-            return e.p as f64;
+            return (e.p as f64, e.bonus as f64);
         }
-        self.seed_prior as f64
+        (self.seed_prior as f64, self.seed_bonus as f64)
     }
 
     fn samples(&self, from: NodeId, to: NodeId) -> u64 {
@@ -1102,6 +1162,7 @@ mod tests {
         let ew = |p: f64| EdgeWeight {
             m: p / (1.0 - p),
             p: p as f32,
+            bonus: 0.0,
         };
         let mut row = BTreeMap::new();
         row.insert(t.s.to_string(), ew(0.01));
@@ -1209,7 +1270,14 @@ mod tests {
         // Seed mass 1.0 on every edge (prior 0.5) — the neutral start.
         let mut row = BTreeMap::new();
         for c in [t.s, t.r, t.p, t.u] {
-            row.insert(c.to_string(), EdgeWeight { m: 1.0, p: 0.5 });
+            row.insert(
+                c.to_string(),
+                EdgeWeight {
+                    m: 1.0,
+                    p: 0.5,
+                    bonus: 0.5,
+                },
+            );
         }
         store.snapshot.weights.insert(t.a.to_string(), row);
     }
