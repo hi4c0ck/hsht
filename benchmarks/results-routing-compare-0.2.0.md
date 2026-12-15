@@ -422,3 +422,68 @@ unchanged; full test suite 9/9 incl. new compaction test (hot log
 empty after apply, archive holds applied events, seq monotonic across
 compaction). Remaining archive retention policy (segment rotation) is
 the deferred follow-up.
+
+## Addendum 9 — GZ-style baseline + real embeddings (2026-12-15)
+
+Two stage-3 comparisons landed in `routing_compare`:
+
+- **GZ knn-repr**: GraphRAG-Zero-shaped retrieval — kNN graph over
+  embedding geometry (k=5, symmetric), top-3 seeds + 2-hop expansion,
+  representative budget (uniform round-robin across top categories,
+  best-sim clusters first). GZ itself is proprietary and allocates by
+  statistical clusters with relevance weighting; authored categories
+  play the cluster role here (the port sketched in
+  `wiki/10-roadmap/graphrag-zero-comparison.md` §6.4). No first-hit
+  (GZ has no first hop).
+- **Real embeddings** (`--features real-embed --embed real`): local
+  ONNX MiniLM-L6-v2 (384-dim, mean pooling; hand-rolled WordPiece —
+  the `tokenizers` crate's esaxx-rs links MSVC /MT against ort's /MD,
+  LNK2038 on Windows, so the bench avoids it). Bench-only feature;
+  default builds unchanged.
+
+Clean corpus (overall): stub → real-MiniLM
+
+| Approach | Stub R@10/P@10 | Real R@10/P@10 |
+|---|---:|---:|
+| A flat | 0.409/0.592 | 0.497/0.879 |
+| C routed-uniform | 0.562/0.942 | 0.501/0.888 |
+| D± δ=0.02 (regulator on) | 0.562/0.942 | 0.501/0.888 |
+| GZ knn-repr | 0.117/0.192 | 0.482/0.867 |
+
+Poison corpus (overall):
+
+| Approach | Stub | Real |
+|---|---:|---:|
+| A flat | 0.169 (hit .12) | 0.372 (hit .54) |
+| C routed-uniform | 0.042 (hit .17) | 0.244 (hit .58) |
+| D± δ=0.02 | 0.514 (hit 1.00) | 0.410 (hit .88) |
+| D± δ=0.05 | 0.472 (hit .96) | 0.424 (hit .96) |
+| GZ knn-repr | 0.107 (—) | 0.300 |
+
+Reading:
+
+- **GZ shape works when geometry is semantic.** With hash vectors the
+  kNN graph is noise and uniform round-robin pays GZ's documented
+  precision-for-coverage trade at full price (P@10 0.19). With MiniLM
+  vectors GZ reaches flat-parity on clean (0.482 vs A 0.497) — but does
+  not beat it: single-theme queries with per-item ground truth punish
+  diversity allocation by construction. GZ's measured win upstream is
+  cluster-recall on global questions (BenchmarkQED); this bench has no
+  multi-topic queries, so that strength is unmeasurable here — recorded
+  as a bench-shape limit, not a GZ defect.
+- **Under poison, representative allocation does not rescue poisoned
+  seeds** (real: GZ 0.300 < A flat 0.372): expansion stays in the
+  poison neighborhood; learned distrust (D±) remains the only recovery
+  channel measured. Untrained collapse is milder with semantic vectors
+  (C hit 0.58 real vs 0.17 stub) but still a collapse.
+- **Strategy conclusions survive the embedder swap**: regulator parity
+  of learned@default (D± = C clean under both embedders), δ-monotonic
+  degradation at the hot end, poison breaking untrained routing and
+  D± recovering it. Relative gaps compress with real vectors because
+  this corpus's ground truth is token-overlap by construction (the
+  stub is exact-token matching — flattering to routing and flat alike
+  in different places). δ ranking under real-poison mildly favors 0.05
+  over 0.02 (0.424 vs 0.410) — embedder-dependent; shipped default
+  stays 0.02 (clean parity + stub-poison best + real-poison near-best).
+- Latencies with MiniLM: flat ~6 ms, routed ~8 ms, GZ ~5.5 ms at bench
+  scale (query embedding included; research-harness numbers, not SLAs).
