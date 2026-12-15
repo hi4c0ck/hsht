@@ -13,7 +13,7 @@ use hsht_federation::{Federation, Mount};
 use hsht_graph::{Direction, TraversalOptions};
 use hsht_index::{Index, default_cache_dir};
 use hsht_kdl::CoreDocument;
-use hsht_pwe::{HashEmbedder, PweStore, RouteOptions};
+use hsht_pwe::{EvalSource, HashEmbedder, PweStore, RouteEventDraft, RouteOptions};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -118,6 +118,8 @@ fn tools() -> Value {
         {"name": "hsht_list_mounts", "description": "List federation mounts.", "inputSchema": obj(json!({}))},
         {"name": "hsht_validate", "description": "Validate one node (by urn) or the whole root scan.", "inputSchema": obj(json!({"urn": {"type": "string"}}))},
         {"name": "hsht_route", "description": "Learned routing (pee embedding): route a goal query from a URN through @sub edges by per-node weights x discriminative relevance.", "inputSchema": obj(json!({"urn": {"type": "string"}, "query": {"type": "string"}, "depth": {"type": "integer"}, "beam": {"type": "integer"}}))},
+        {"name": "hsht_record_event", "description": "Record one learning outcome for a hop (from -> to URNs): eval in [-1, 1], source user|outcome|agent (agent is the weakest tier). Returns the assigned event seq.", "inputSchema": obj(json!({"from": {"type": "string"}, "to": {"type": "string"}, "eval": {"type": "number"}, "source": {"type": "string"}, "query": {"type": "string"}}))},
+        {"name": "hsht_pwe_apply", "description": "Cold path: apply pending learning events (tiered pours + traffic regulator), publish a new weights generation, compact applied events into the archive.", "inputSchema": obj(json!({}))},
     ])
 }
 
@@ -275,6 +277,36 @@ fn call_tool(name: &str, args: &Value, root: &PathBuf) -> Result<Value, String> 
             }
             let res = store.route(&idx.graph, id, query, &emb, &opts);
             Ok(serde_json::to_value(&res).map_err(|e| e.to_string())?)
+        }
+        "hsht_record_event" => {
+            let from_s = args["from"].as_str().ok_or("missing `from` argument")?;
+            let to_s = args["to"].as_str().ok_or("missing `to` argument")?;
+            let eval = args["eval"]
+                .as_f64()
+                .ok_or("missing numeric `eval` argument")?;
+            let source = EvalSource::parse(args["source"].as_str().unwrap_or("agent"))
+                .map_err(|e| e.to_string())?;
+            let query = args["query"].as_str().unwrap_or("").to_string();
+            let cache = default_cache_dir(root);
+            let mut store = PweStore::open(&cache).map_err(|e| e.to_string())?;
+            let seq = store
+                .record_event(RouteEventDraft {
+                    query,
+                    hops: vec![(
+                        parse_node_urn(from_s).map_err(|e| e.to_string())?,
+                        parse_node_urn(to_s).map_err(|e| e.to_string())?,
+                    )],
+                    eval,
+                    source,
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(json!({"seq": seq}))
+        }
+        "hsht_pwe_apply" => {
+            let cache = default_cache_dir(root);
+            let mut store = PweStore::open(&cache).map_err(|e| e.to_string())?;
+            let rep = store.apply_pending().map_err(|e| e.to_string())?;
+            Ok(serde_json::to_value(&rep).map_err(|e| e.to_string())?)
         }
         other => Err(format!("unknown tool: {other}")),
     }
