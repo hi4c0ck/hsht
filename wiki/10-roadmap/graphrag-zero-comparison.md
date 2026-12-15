@@ -64,7 +64,7 @@ reconciliation, no model anywhere.
 | Models required | embedding model mandatory; generative model only for the final answer | none — fully deterministic |
 | Human-editable evidence | no (readable entity/relationship descriptions explicitly lost) | yes — KDL body, lossless edit, unknown content preserved |
 | Cross-source | single corpus in the model; multi-source only in deployments (Repo Mind Light pairs it with live code retrieval) | first-class: mounts, URN/CAS federation, no file merging |
-| Determinism | statistical (embedding model version, ANN approximation, cluster drift on re-index) | same corpus + same query ⇒ same evidence set |
+| Determinism | statistical (embedding model version, ANN approximation, cluster drift on re-index) | same corpus + same query ⇒ same evidence set (static engine; the *learned* layer of §6 is statistical by design — §7) |
 | Agent interface | Repo Mind Light container / Foundry IQ | `hsht-mcp` (STDIO JSON-RPC), `hsht_resolve` … `hsht_validate` |
 | Evaluation | BenchmarkQED (answer + retrieval quality metrics) | byte-level format pinning only; no retrieval-quality metrics yet |
 | Deployment | proprietary service | open, MIT, local-first |
@@ -101,6 +101,10 @@ GZ is proprietary, so we cannot depend on it. The port is its *idea*: representa
 retrieval at interactive latency — built on HSHT primitives instead of chunk embeddings-as-graph.
 Concrete sketch (no format 1.0 change required):
 
+> **Audited in §7 (2026-12-15):** this sketch assumes infrastructure that does not yet exist
+> (generation retention, a profile crate, tiered evaluation signals) and its scoring formula
+> is depth-biased. Read §7 before implementing anything from this section.
+
 1. **Payload rides in `extensions`.** The KDL core already defines `extensions { vendor.* { … } }`
    namespaces: uninterpreted by Core, preserved on every lossless edit, no format bump. A semantic
    payload (`description`/`summary` fields, an `embedding_model` pin) lives there; documents that
@@ -135,19 +139,130 @@ Concrete sketch (no format 1.0 change required):
    adds ~1 ms at 100k scale). A statistical layer in a deterministic system: model version and
    index staleness must be first-class fields in `hsht_search` results, not footnotes.
 
-## 7. Verdict
+## 7. Audited verdict (2026-12-15)
 
-- **Not competitors: different stack layers.** GZ Zero ≈ statistical retrieval over chunks;
-  HSHT ≈ authored graph + deterministic navigation. Neither subsumes the other.
-- **GZ's lesson for HSHT:** without a semantic layer, HSHT can only answer structural questions.
-  The theme/global question class is the system's blind spot, and it has no retrieval-quality
-  metrics either.
-- **HSHT's counter-offer to the GZ model:** everything GZ Zero deliberately gives up — readable
-  entities, stable identity, integrity, parallel edges, cross-source federation — is HSHT's
-  core. A GZ-style representative retrieval **on an authored graph** (vector cache over NodeIds +
-  layer-based budget allocation, both riding existing reconciliation) gets the breadth result
-  without the drift; that sketch is §6, and it needs no change to the frozen format 1.0.
-- **Honest HSHT weaknesses this comparison highlights:** no P95 statistics yet (single-run
-  benches), superlinear CSR build at 1M scale (201 s, known debt), JSON snapshots pending the
-  SQLite/packed-CSR migration, no semantic capability anywhere in the roadmap — §6 is the
-  candidate item to add.
+This section supersedes the first-pass verdict. It was produced by auditing the §6 sketch
+against the codebase (`crates/hsht-graph`, `crates/hsht-index`), the normative spec
+(`spec/`, `schemas/core/`) and the wiki — three independent passes. Claims that survived
+all three are marked verified; the rest were downgraded. The numeric example is
+recomputed (an earlier draft's weights summed to 1.15, not 1.0 — caught in pass 3).
+
+### 7.1 Blockers — §6 as written is not buildable yet
+
+1. **Generation retention does not exist.** The cold path publishes a new weight generation
+   while agents are mid-route; that needs multi-generation snapshot retention for active
+   readers. Verified absent three ways: the word `generation` occurs in exactly one test file
+   across all crates; `Index` holds exactly `{catalog, graph, cache_dir}`
+   (`crates/hsht-index/src/lib.rs`), with no version fields; `wiki/04-engine/lazy-indexing.md`
+   lists the absence explicitly as a 0.1.x limitation.
+2. **Extension semantics belong to profiles, not core — and no profile crate exists.**
+   `schemas/core/HSHT-CORE-SCHEMA.md` (§ extensions): *"Core validation MUST NOT reject,
+   reinterpret, or drop unknown extension content"*; `spec/HSHT-COMPATIBILITY.md` §2: unknown
+   content under `extensions` is *preserve; ignoring for core semantics is always allowed*
+   (the default), and §6 defers the mandatory-extension registry beyond v0.1.0. The word
+   "extension" does not occur in `hsht-core` at all. Seed weights / expectation tables
+   therefore require a profile crate (generation profiles are deferred) — §6 assumed it
+   without saying so.
+3. **Reward provenance — the self-confirmation loop.** The cold path learns from evaluation
+   signal E. If E is produced by the same agent that chose the path, learning reinforces the
+   agent's habits, not result quality. E must be tiered: user-explicit > outcome-based (the
+   picked asset was actually used downstream) > agent-acceptance (weak signal; learning rate
+   scaled down). This is the design's load-bearing assumption and the first decision to pin.
+4. **The routing score is depth-biased and degenerates at the top.** `score = prior × sim`
+   decays exponentially with path depth (a 5-hop path ~ sim⁵ vs 1-hop sim), biasing
+   cross-depth comparison toward shallow nodes; and subtree digests of siblings near a root
+   all resemble the parent's topic, so `sim` discriminates weakest at the first, most
+   consequential hops. Repairs: per-depth beam comparison or geometric-mean path scoring;
+   discriminative relevance `sim(c) − mean(sim(siblings))`.
+
+### 7.2 Significant gaps (decisions needed; none architectural blockers)
+
+- **Determinism does not transfer.** `DeltaGraph` guarantees snapshot+delta ≡ rebuild for
+  *structure* (ordering rules + the `delta_matches_rebuild_property` test in
+  `crates/hsht-graph/src/lib.rs`), but weight learning is order-dependent. Deterministic
+  replay requires logical sequence numbers on events (event sourcing) — a real repair,
+  absent from §6.
+- **`sat` vs `complete` are orthogonal.** `TraversalResult { complete, truncated }` covers
+  coverage (whole vs subset). Convergence (learned vs not) is a second axis; and with
+  forgetting (λ>0) weights never converge — they occupy a fluctuation band, so the
+  saturation criterion must match that semantics.
+- **Federation is undefined for weights.** Mounts live in the *root's* cache
+  (`<root>/.hsht-cache/mounts.json` — read by `hsht-cli` and `hsht-mcp`); a route crossing
+  into a mounted source finds no local weight table. Per-source vs root-side sidecars must
+  be decided.
+- **JSON snapshots inherit the known scale wall.** `hsht-index` persists `catalog.json` /
+  `graph.json` via `write_atomic` (temp file + rename); the SQLite/packed-CSR migration is
+  deferred. A per-child weight table exceeds the catalog in size.
+- **Sidecar integrity.** Documents are BLAKE3/CRC32C-protected; `weights.json` /
+  `digests.json` would have no checksums — a tampered sidecar silently steers routing.
+  Project-idiomatic repair: per-file `cas:blake3:<hex>` manifest.
+- **Alias matching is a small engine, not a keyword check** (token boundaries — "prod" ⊂
+  "product"; multilingual aliases; drift). **No-match behavior** (all sims ≈ 0) had no stop
+  criterion in §6. **Digest CAS keys** need canonical child ordering (mirroring the catalog's
+  ordinal determinism), and first-build cost is O(N × embedding calls).
+
+### 7.3 What held up under audit (verified)
+
+- **NodeId keying (UUIDv7) survives renames/moves.** Reconciliation diffs by
+  `content_fingerprint` + `id` (`crates/hsht-index/src/lib.rs`); a renamed file keeps its
+  UUID and links (wiki §06). A sidecar keyed by NodeId inherits this — a real advantage
+  over path- or chunk-keyed designs.
+- **Wipe-cache → static floor.** `hsht-index` is explicit: *"the on-disk layout is a cache,
+  never a source of truth"* (lib.rs doc comment). A deletable learned layer keeps the
+  static model authoritative; learning regresses to seeds on rebuild.
+- **Local-only normalization is sound in principle** (per-node tables, no global field);
+  the `DeltaGraph` upsert/tombstone/compact shape is a real template (subject to §7.2's
+  determinism caveat); hot-path reads are deterministic given a fixed generation.
+- **Digest CAS-incrementality** reuses the existing `content_fingerprint` methodology
+  (BLAKE3-256 of the body) — the shape is right; the canonicalization work of §7.2 remains.
+
+### 7.4 Format impact: none. Everything else is overlay.
+
+The `.hsht` format (1.0, frozen) needs **zero changes** for the whole design:
+
+| Layer | Content | Format change? |
+|---|---|---|
+| Container layout (96-byte prefix), KDL core (`meta`/`layers`/`relationships`/`assets`), UUIDv7, BLAKE3 CAS, CRC32C, relationship kinds | untouched | **No** |
+| `extensions` node (0..1) | already exists in format 1.0; authors *may* attach seed weights, expectation tables, semantic payload (vendor namespace) | No — use of an existing rule; lossless preservation is already the spec default |
+| A future normative semantic profile | a spec release "on top of format 1.0" (as generation profiles are) | No — profile, not a format bump |
+
+Everything else is **overlay**, each piece independently optional and deletable:
+
+- `.hsht-cache/pwe/` — digests, weights, event queue (derived cache, regenerable)
+- a learned-weights crate + a profile crate defining the extensions semantics
+- CLI `hsht route` / MCP `hsht_route`; the workspace plugin as event source
+- embedding-model pinning (inside the sidecar), evaluation fixtures, BenchmarkQED-style harness
+- index generation retention (shared roadmap item, §7.1.1)
+
+**Minimal variant:** nothing is written into documents at all — uniform seed (1/n),
+query-side multiplier heuristics, digests/weights/events entirely in the sidecar. Authored
+seeds in `extensions` are an enhancement for authors who want to steer, not a requirement.
+
+### 7.5 Verdict
+
+**The concept is sound; the §6 formalization, as written, is not buildable.** It assumes
+missing infrastructure (generation retention, a profile crate) and an unverified reward
+signal, and its scoring formula is depth-biased. Rating: the concept as-is 7/10; after the
+§7.1 repairs, ~8.5/10 — with residual risk operational (E quality, alias maintenance), not
+architectural.
+
+Worked example, recomputed (weights now sum to 1.0): node A (asset root) with
+`W = {sketches:.15, refs:.45, production:.35, unsorted:.05}` and digest similarities
+`{sketches:.45, refs:.70, production:.80, unsorted:.20}` → scores
+`{.0675, .315, .280, .010}`: refs win a neutral query on the learned prior even though
+production matches semantically better; the same query with an explicit "prod" multiplier
+(×2.0) scores production `.560` and wins. Global normalization never appears — each node's
+table is locally normalized only.
+
+On "can we beat GraphRAG Zero": it is the wrong frame across layers, but on the overlap —
+*semantic questions over HSHT documents* — the audited advantages hold (no identity drift,
+authored edges, integrity, federation), and on raw text GZ wins by existing; that is not a
+game HSHT plays. The territory GZ does not contest at all is *routing*: leading an agent
+through an authored graph with learned per-node policies. That is the pee-embedding
+design's actual claim.
+
+**Settled (stable, safe to build plugins against):** format 1.0 frozen and untouched by
+this design (§7.4); the static model is the authoritative floor and the learned layer is
+an optional, deletable overlay. **Open by design (not blockers for plugin work):** the
+four §7.1 decisions — E tiering (first to pin: it decides whether the learned layer ever
+learns something real), profile ownership, generation retention, scoring repair.
