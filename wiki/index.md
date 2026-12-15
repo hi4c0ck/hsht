@@ -36,6 +36,7 @@
 ### 06 — Индексация
 - [Персистентный кэш и реконсиляция](06-indexing/persistent-cache-and-reconciliation.md)
 - [Pee embedding: learned routing (hsht-pwe)](06-indexing/pee-embedding.md)
+- [Pee embedding: архитектура, изоляция, композиция](06-indexing/pee-architecture.md)
 
 ### 07 — Интерфейсы
 - [CLI: справочник команд](07-interfaces/cli-reference.md)
