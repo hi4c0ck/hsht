@@ -20,7 +20,7 @@
 //! Splits: in-distribution queries target the historically-trained themes;
 //! OOD queries target rarely-trained ones (does the learned prior hurt?).
 //!
-//! Run: cargo run --release -p hsht-pwe --example routing_compare [--json]
+//! Run: cargo run --release -p hsht-pwe --example routing_compare [--json] [--depth 2|3|4] [--poison]
 
 use hsht_core::{NodeId, Relationship, RelationshipKind};
 use hsht_graph::{Declarations, GraphBuilder};
@@ -81,7 +81,7 @@ struct Corpus {
     items: BTreeMap<NodeId, (NodeId, BTreeSet<String>)>,
 }
 
-fn build_corpus() -> Corpus {
+fn build_corpus(depth: usize, poison: bool) -> Corpus {
     let mut rng = Lcg(42);
     let root = NodeId::new_v7();
     let node = |id: NodeId, name: &str, fp: String| CatalogNode {
@@ -92,12 +92,19 @@ fn build_corpus() -> Corpus {
         name: Some(name.to_string()),
         relationship_count: 0,
     };
+    // Level widths below the top categories (items at the last level);
+    // depth 2 preserves the original corpus texts/draw order exactly.
+    let widths: &[usize] = match depth {
+        3 => &[4, 15],
+        4 => &[3, 3, 7],
+        _ => &[PER_CATEGORY],
+    };
     let mut nodes = vec![node(root, "assets", "fp-root".to_string())];
     let mut all_ids = vec![root];
     let mut outgoing: Vec<(NodeId, Vec<Relationship>)> = Vec::new();
     let mut root_rels = Vec::new();
     let mut cat_theme = BTreeMap::new();
-    let mut items = BTreeMap::new();
+    let mut items: BTreeMap<NodeId, (NodeId, BTreeSet<String>)> = BTreeMap::new();
     for ci in 0..CATEGORIES {
         let cat = NodeId::new_v7();
         let theme = THEMES
@@ -108,32 +115,30 @@ fn build_corpus() -> Corpus {
         all_ids.push(cat);
         nodes.push(node(cat, &theme, format!("fp-cat-{ci}")));
         root_rels.push(sub(cat));
-        let mut rels = Vec::new();
-        for ij in 0..PER_CATEGORY {
-            let item = NodeId::new_v7();
-            let text = if ci < THEMES.len() {
-                format!(
-                    "{} item-{ij} {} {} {} {}",
-                    theme,
-                    rng.pick(&COLORS),
-                    rng.pick(&COLORS),
-                    rng.pick(&MATS),
-                    rng.pick(&QUALS)
-                )
-            } else {
-                format!("item-{ij} misc-{} plain", rng.next() % 13)
-            };
-            items.insert(
-                item,
-                (cat, tokenize(&text).into_iter().collect::<BTreeSet<_>>()),
-            );
-            all_ids.push(item);
-            nodes.push(node(item, &text, format!("fp-item-{ci}-{ij}")));
-            rels.push(sub(item));
-        }
-        outgoing.push((cat, rels));
+        build_level(
+            cat,
+            cat,
+            &theme,
+            ci,
+            0,
+            widths,
+            &mut rng,
+            &mut all_ids,
+            &mut nodes,
+            &mut outgoing,
+            &mut items,
+        );
     }
     outgoing.insert(0, (root, root_rels));
+    if poison {
+        add_poison(
+            &mut nodes,
+            &mut all_ids,
+            &mut outgoing,
+            &mut items,
+            &cat_theme,
+        );
+    }
     let mut decls = Declarations::new();
     decls.nodes = all_ids;
     decls.outgoing = outgoing;
@@ -157,6 +162,120 @@ fn build_corpus() -> Corpus {
         root,
         cat_theme,
         items,
+    }
+}
+
+/// One level of the category tree below a top category. Items remember
+/// their *top* category (ground truth is theme-based at any depth).
+#[allow(clippy::too_many_arguments)]
+fn build_level(
+    parent: NodeId,
+    top: NodeId,
+    theme: &str,
+    ci: usize,
+    level: usize,
+    widths: &[usize],
+    rng: &mut Lcg,
+    all_ids: &mut Vec<NodeId>,
+    nodes: &mut Vec<CatalogNode>,
+    outgoing: &mut Vec<(NodeId, Vec<Relationship>)>,
+    items: &mut BTreeMap<NodeId, (NodeId, BTreeSet<String>)>,
+) {
+    let width = widths[level];
+    let last = level + 1 == widths.len();
+    let mut rels = Vec::new();
+    for j in 0..width {
+        let child = NodeId::new_v7();
+        let (name, fp) = if last {
+            let text = if ci < THEMES.len() {
+                format!(
+                    "{} item-{j} {} {} {} {}",
+                    theme,
+                    rng.pick(&COLORS),
+                    rng.pick(&COLORS),
+                    rng.pick(&MATS),
+                    rng.pick(&QUALS)
+                )
+            } else {
+                format!("item-{j} misc-{} plain", rng.next() % 13)
+            };
+            (text, format!("fp-item-{ci}-{level}-{j}"))
+        } else {
+            (
+                format!("{theme}-sub{level}-{j}"),
+                format!("fp-sub-{ci}-{level}-{j}"),
+            )
+        };
+        all_ids.push(child);
+        nodes.push(CatalogNode {
+            path: PathBuf::from(format!("{fp}.hsht")),
+            id: child,
+            content_fingerprint: fp,
+            type_name: "hsht.core.entity@1".to_string(),
+            name: Some(name.clone()),
+            relationship_count: 0,
+        });
+        rels.push(sub(child));
+        if last {
+            items.insert(child, (top, tokenize(&name).into_iter().collect()));
+        } else {
+            build_level(
+                child,
+                top,
+                theme,
+                ci,
+                level + 1,
+                widths,
+                rng,
+                all_ids,
+                nodes,
+                outgoing,
+                items,
+            );
+        }
+    }
+    outgoing.push((parent, rels));
+}
+
+/// Plant distractor items whose text is a verbatim eval query under the
+/// sunglasses category: lexical relevance points at the wrong branch;
+/// only outcome feedback can learn around it (stage-3 upside probe).
+fn add_poison(
+    nodes: &mut Vec<CatalogNode>,
+    all_ids: &mut Vec<NodeId>,
+    outgoing: &mut [(NodeId, Vec<Relationship>)],
+    items: &mut BTreeMap<NodeId, (NodeId, BTreeSet<String>)>,
+    cat_theme: &BTreeMap<NodeId, String>,
+) {
+    let Some(sink) = cat_theme
+        .iter()
+        .find(|(_, t)| t.as_str() == "sunglasses")
+        .map(|(id, _)| *id)
+    else {
+        return;
+    };
+    let queries = eval_queries();
+    let mut rels = Vec::new();
+    let mut n = 0usize;
+    for q in &queries {
+        for _ in 0..3 {
+            let item = NodeId::new_v7();
+            all_ids.push(item);
+            nodes.push(CatalogNode {
+                path: PathBuf::from(format!("fp-poison-{n}.hsht")),
+                id: item,
+                content_fingerprint: format!("fp-poison-{n}"),
+                type_name: "hsht.core.entity@1".to_string(),
+                name: Some(q.text.clone()),
+                relationship_count: 0,
+            });
+            items.insert(item, (sink, tokenize(&q.text).into_iter().collect()));
+            rels.push(sub(item));
+            n += 1;
+        }
+    }
+    if let Some((_, r)) = outgoing.iter_mut().find(|(id, _)| *id == sink) {
+        r.extend(rels);
     }
 }
 
@@ -507,8 +626,16 @@ fn eval_routed_phase(
 }
 
 fn main() {
-    let json_out = std::env::args().any(|a| a == "--json");
-    let corpus = build_corpus();
+    let args: Vec<String> = std::env::args().collect();
+    let json_out = args.iter().any(|a| a == "--json");
+    let poison = args.iter().any(|a| a == "--poison");
+    let depth: usize = args
+        .iter()
+        .position(|a| a == "--depth")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2);
+    let corpus = build_corpus(depth, poison);
     let emb = HashEmbedder::default();
     let queries = eval_queries();
 
@@ -619,7 +746,7 @@ fn main() {
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
-                "k": K,
+                "k": K, "depth": depth, "poison": poison,
                 "rows": rows,
                 "generations": {
                     "C": base.generation(),
@@ -630,7 +757,9 @@ fn main() {
             .unwrap()
         );
     } else {
-        println!("routing compare (K={K}, synthetic ground truth, HashEmbedder stub)");
+        println!(
+            "routing compare (K={K}, depth={depth}, poison={poison}, synthetic ground truth, HashEmbedder stub)"
+        );
         println!(
             "{:<18} {:>8} {:>5} {:>7} {:>7} {:>10} {:>9}",
             "approach", "split", "n", "R@10", "P@10", "first-hit", "avg ms"
