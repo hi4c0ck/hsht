@@ -480,10 +480,16 @@ struct Agg {
 
 type AggMap = BTreeMap<String, BTreeMap<&'static str, Agg>>;
 
+/// Per-theme aggregation: (approach, theme) -> sums.
+type AggCatMap = BTreeMap<(String, String), Agg>;
+
+#[allow(clippy::too_many_arguments)]
 fn record(
     agg: &mut AggMap,
+    agg_cat: &mut AggCatMap,
     approach: &str,
     split: &'static str,
+    theme: &str,
     returned: &[NodeId],
     relevant: &BTreeSet<NodeId>,
     first_hit: Option<bool>,
@@ -504,6 +510,17 @@ fn record(
             e.first_hit += if hit { 1.0 } else { 0.0 };
             e.first_n += 1;
         }
+    }
+    let e = agg_cat
+        .entry((approach.to_string(), theme.to_string()))
+        .or_default();
+    e.recall += recall;
+    e.precision += precision;
+    e.n += 1;
+    e.ms += ms;
+    if let Some(hit) = first_hit {
+        e.first_hit += if hit { 1.0 } else { 0.0 };
+        e.first_n += 1;
     }
 }
 
@@ -608,6 +625,7 @@ fn train_on_policy(store: &mut PweStore, corpus: &Corpus, emb: &dyn Embedder) {
 
 fn eval_routed_phase(
     agg: &mut AggMap,
+    agg_cat: &mut AggCatMap,
     store: &PweStore,
     corpus: &Corpus,
     emb: &dyn Embedder,
@@ -621,7 +639,17 @@ fn eval_routed_phase(
         let t0 = Instant::now();
         let (ret, chosen) = approach_routed(store, corpus, emb, q);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        record(agg, approach, split, &ret, &rel, Some(chosen == target), ms);
+        record(
+            agg,
+            agg_cat,
+            approach,
+            split,
+            &q.theme,
+            &ret,
+            &rel,
+            Some(chosen == target),
+            ms,
+        );
     }
 }
 
@@ -1019,6 +1047,7 @@ fn main() {
     base.refresh_digests(&corpus.index, emb).unwrap();
 
     let mut agg: AggMap = BTreeMap::new();
+    let mut agg_cat: AggCatMap = BTreeMap::new();
 
     // Phase 1: A (flat), B (static), C (routed, uniform priors).
     for q in &queries {
@@ -1037,14 +1066,42 @@ fn main() {
                     .map(|(c, _)| *c == target.unwrap_or(corpus.root))
                     .unwrap_or(false)
         });
-        record(&mut agg, "A flat", split, &ret_a, &rel, first_a, ms_a);
+        record(
+            &mut agg,
+            &mut agg_cat,
+            "A flat",
+            split,
+            &q.theme,
+            &ret_a,
+            &rel,
+            first_a,
+            ms_a,
+        );
 
         let t0 = Instant::now();
         let ret_b = approach_static(&corpus);
         let ms_b = t0.elapsed().as_secs_f64() * 1000.0;
-        record(&mut agg, "B static", split, &ret_b, &rel, None, ms_b);
+        record(
+            &mut agg,
+            &mut agg_cat,
+            "B static",
+            split,
+            &q.theme,
+            &ret_b,
+            &rel,
+            None,
+            ms_b,
+        );
     }
-    eval_routed_phase(&mut agg, &base, &corpus, emb, &queries, "C routed-uniform");
+    eval_routed_phase(
+        &mut agg,
+        &mut agg_cat,
+        &base,
+        &corpus,
+        emb,
+        &queries,
+        "C routed-uniform",
+    );
 
     // Phase 1b: GZ-style — kNN graph over embedding geometry (from base
     // digests), seeds + 2-hop expansion, representative budget spread
@@ -1058,7 +1115,17 @@ fn main() {
             let t0 = Instant::now();
             let ret_gz = approach_gz(&corpus, &base, &knn, emb, q);
             let ms_gz = t0.elapsed().as_secs_f64() * 1000.0;
-            record(&mut agg, "GZ knn-repr", split, &ret_gz, &rel, None, ms_gz);
+            record(
+                &mut agg,
+                &mut agg_cat,
+                "GZ knn-repr",
+                split,
+                &q.theme,
+                &ret_gz,
+                &rel,
+                None,
+                ms_gz,
+            );
         }
     }
 
@@ -1069,6 +1136,7 @@ fn main() {
     train_positive_only(&mut store_pos, &corpus);
     eval_routed_phase(
         &mut agg,
+        &mut agg_cat,
         &store_pos,
         &corpus,
         emb,
@@ -1083,6 +1151,7 @@ fn main() {
     train_on_policy(&mut store_onp, &corpus, emb);
     eval_routed_phase(
         &mut agg,
+        &mut agg_cat,
         &store_onp,
         &corpus,
         emb,
@@ -1104,12 +1173,39 @@ fn main() {
         train_on_policy(&mut store_g, &corpus, emb);
         eval_routed_phase(
             &mut agg,
+            &mut agg_cat,
             &store_g,
             &corpus,
             emb,
             &queries,
             &format!("D± δ={delta}"),
         );
+    }
+
+    // Per-theme cells (means over the theme's queries) for JSON + text.
+    let mut by_theme = serde_json::Map::new();
+    for theme in THEMES {
+        let mut row = serde_json::Map::new();
+        for approach in [
+            "A flat",
+            "C routed-uniform",
+            "D+ routed-pos",
+            "D± routed-onpolicy",
+            "GZ knn-repr",
+        ] {
+            if let Some(a) = agg_cat.get(&(approach.to_string(), theme.to_string())) {
+                row.insert(
+                    approach.to_string(),
+                    json!({
+                        "r10": a.recall / a.n.max(1) as f64,
+                        "p10": a.precision / a.n.max(1) as f64,
+                        "first_hit": if a.first_n > 0 { Some(a.first_hit / a.first_n as f64) } else { None::<f64> },
+                        "n": a.n,
+                    }),
+                );
+            }
+        }
+        by_theme.insert(theme.to_string(), serde_json::Value::Object(row));
     }
 
     if json_out {
@@ -1138,6 +1234,7 @@ fn main() {
                 "k": K, "depth": depth, "poison": poison, "categories": categories,
                 "per_category": per_category, "embedder": model_id,
                 "rows": rows,
+                "by_theme": by_theme,
                 "generations": {
                     "C": base.generation(),
                     "D+": store_pos.generation(),
@@ -1173,6 +1270,39 @@ fn main() {
                     a.ms / a.n.max(1) as f64
                 );
             }
+        }
+        println!("\nper-category (R@10/P@10/first-hit means over the theme's queries):");
+        println!(
+            "{:<14} {:>24} {:>24} {:>24} {:>24}",
+            "theme", "A flat", "C routed-uniform", "D± routed-onpolicy", "GZ knn-repr"
+        );
+        for theme in THEMES {
+            let cell = |approach: &str| -> String {
+                match agg_cat.get(&(approach.to_string(), theme.to_string())) {
+                    Some(a) if a.n > 0 => {
+                        let hit = if a.first_n > 0 {
+                            format!("{:.2}", a.first_hit / a.first_n as f64)
+                        } else {
+                            "—".to_string()
+                        };
+                        format!(
+                            "{:.2}/{:.2}/{}",
+                            a.recall / a.n as f64,
+                            a.precision / a.n as f64,
+                            hit
+                        )
+                    }
+                    _ => "—".to_string(),
+                }
+            };
+            println!(
+                "{:<14} {:>24} {:>24} {:>24} {:>24}",
+                theme,
+                cell("A flat"),
+                cell("C routed-uniform"),
+                cell("D± routed-onpolicy"),
+                cell("GZ knn-repr")
+            );
         }
     }
 }
