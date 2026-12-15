@@ -23,7 +23,9 @@ independently of the format version.
   at apply (record no longer re-reads the log). Bench gained a
   GZ-style approach (kNN expansion + representative budget) and an
   optional real-embedding mode (feature `real-embed`, local ONNX
-  MiniLM); see addendum 9.
+  MiniLM); see addendum 9. MCP gained `hsht_record_event` +
+  `hsht_pwe_apply` — the full learning loop (route → outcome → apply)
+  is now available to external agents over MCP.
   `HashEmbedder` is a deterministic lexical stub behind the
   `Embedder` trait (mechanics only; real models plug in later). Entirely a
   sidecar overlay under `.hsht-cache/pwe/` — zero changes to format 1.0.

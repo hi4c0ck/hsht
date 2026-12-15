@@ -35,12 +35,13 @@
 
 **Даёт сегодня:**
 - MCP `hsht_route(urn, query, depth?, beam?)` → путь, `path_score` (geometric mean), hop-скоры с margin, флаги `complete/saturating/uncertain/unmatched`, пин поколения и модели.
+- MCP полный контур обучения: `hsht_record_event(from, to, eval, source, query?)` → seq; `hsht_pwe_apply()` → ApplyReport (applied/generation). Агент проходит route → outcome → record → apply → route новой генерации, не покидая MCP.
 - CLI: `hsht route`, `hsht pwe record` (seq в ответе), `hsht pwe apply` (ApplyReport: applied/generation).
 - События с tier'ами происхождения: user (1.0) > outcome (0.7) > agent (0.25) — самооценка агента намеренно слаба против self-confirmation (аудит B3); регулятор на apply дополнительно режет флуды.
 - Неуверенность — штатный режим: `uncertain`-флаги по хопам и no-match стоп вместо выдуманной уверенности; агент получает кандидатов с уверенностями.
 
 **Честные пробелы:**
-- В MCP нет record/apply — записать исход агент может только через CLI или прямой API крейта (плагинный путь).
+- MCP record — однохоповые события (`from`→`to` за вызов; CLI — так же); мульти-хоп события одним вызовом — только прямой API крейта.
 - Дефолтный эмбеддер бинарников — лексический стаб; семантика только в бенче (`--features real-embed`).
 - Single-writer: мультипроцессные писатели лога не поддержаны.
 - Retention поколений = 2 файла (нет multi-generation store для долгоживущих читателей).
