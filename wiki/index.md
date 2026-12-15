@@ -52,6 +52,7 @@
 
 ### 10 — Развитие
 - [Отложенное и политика версий](10-roadmap/deferred-and-versioning.md)
+- [GraphRAG Zero vs. HSHT — positioning review (EN)](10-roadmap/graphrag-zero-comparison.md)
 
 ### Справочное
 - [Глоссарий](glossary.md)

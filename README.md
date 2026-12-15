@@ -111,6 +111,32 @@ rationale and BLAKE3/CRC32C/UUIDv7 methodology: [`wiki/02-format/`](wiki/02-form
 
 All crates are implemented and `cargo test --workspace` is green.
 
+## Positioning vs. graph-guided retrieval (GraphRAG Zero, MSFT Nov 2026)
+
+Microsoft's GraphRAG Zero is the fourth generation of the GraphRAG line: a graph **derived from
+embedding geometry** — no LLM at index time, no generative calls in the real-time configuration,
+sub-second assembly of *representative* evidence (coverage of topical clusters, not just
+top-k similarity). Shipped in Foundry IQ (Azure AI Search) and GitHub Repo Mind Light; proprietary.
+
+Different stack layers, same philosophy (connected context beats top-k for agents):
+
+| | GraphRAG Zero | HSHT |
+|---|---|---|
+| Layer | retrieval algorithm | document format + navigation engine |
+| Graph | derived from embedding co-occurrence | authored in KDL (`@sub`/`@ref`/`@pipe`, typed parallel edges) |
+| Identity | none (vectors, chunks) | UUIDv7 + BLAKE3 CAS, frozen 96-byte prefix |
+| Query semantics | semantic, local–global | structural: URN/CAS traversal, `complete=false` until all mounts scanned |
+| Models | embeddings mandatory; generation only for the answer | none — fully deterministic |
+| Evidence readable/editable | no | yes (KDL body, lossless) |
+
+**Honest gap:** GraphRAG Zero answers the question class HSHT cannot — "what themes recur across
+this corpus" — and HSHT has no retrieval-quality metrics (our tests pin bytes, not usefulness).
+**Honest counter-point:** what GZ Zero deliberately gives up (readable entities, stable
+re-identifiable nodes, integrity, cross-project federation) is HSHT's core. The synthesis — a
+GZ-style semantic layer on an authored graph (vector cache keyed by NodeId, layer-based budget
+allocation, `extensions` payload, no format 1.0 change) — is sketched in the full review:
+[`wiki/10-roadmap/graphrag-zero-comparison.md`](wiki/10-roadmap/graphrag-zero-comparison.md).
+
 ## Quickstart
 
 ```sh
