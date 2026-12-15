@@ -1,0 +1,634 @@
+//! routing_compare — approach-vs-approach quality bench for hsht-pwe.
+//!
+//! Compares retrieval strategies over the same synthetic corpus and the same
+//! digests, under an identical budget K=10 returned nodes:
+//! - A `flat`: plain vector top-k cosine over all digests (no graph);
+//! - B `static`: BFS from the root, first K nodes (query-blind floor);
+//! - C `routed-uniform`: pee routing with untrained (uniform) priors;
+//! - D+ `routed-pos`: after positive-only training on a biased history
+//!   (60% backpack / 20% handbag) — the collapse regime;
+//! - D± `routed-onpolicy`: after on-policy training with outcome feedback
+//!   (eval = +1 iff the routed category matches the query theme, 10% noise)
+//!   over the same biased query stream — the realistic regime.
+//!
+//! Ground truth is rule-defined by construction (theme match + attribute
+//! token overlap) — this measures retrieval *strategy*, not human semantic
+//! judgment, and all approaches share one embedder (`HashEmbedder` stub).
+//! Splits: in-distribution queries target the historically-trained themes;
+//! OOD queries target rarely-trained ones (does the learned prior hurt?).
+//!
+//! Run: cargo run --release -p hsht-pwe --example routing_compare [--json]
+
+use hsht_core::{NodeId, Relationship, RelationshipKind};
+use hsht_graph::{Declarations, GraphBuilder};
+use hsht_index::{Catalog, CatalogNode, Index};
+use hsht_pwe::{
+    Embedder, EvalSource, HashEmbedder, PweStore, RouteEventDraft, RouteOptions, cosine, tokenize,
+};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::Instant;
+
+const THEMES: [&str; 8] = [
+    "handbag",
+    "backpack",
+    "wallet",
+    "sneakers",
+    "jacket",
+    "watch",
+    "sunglasses",
+    "belt",
+];
+const COLORS: [&str; 6] = ["black", "brown", "white", "red", "blue", "green"];
+const MATS: [&str; 5] = ["leather", "fabric", "metal", "wood", "plastic"];
+const QUALS: [&str; 3] = ["premium", "standard", "rough"];
+const K: usize = 10;
+const CATEGORIES: usize = 24;
+const PER_CATEGORY: usize = 60;
+const TRAIN_TOP: [&str; 2] = ["backpack", "handbag"];
+const TRAIN_EVENTS: usize = 300;
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 11
+    }
+
+    fn pick<'a>(&mut self, pool: &[&'a str]) -> &'a str {
+        pool[(self.next() % pool.len() as u64) as usize]
+    }
+}
+
+fn sub(target: NodeId) -> Relationship {
+    Relationship::new(RelationshipKind::Sub, target)
+}
+
+struct Corpus {
+    index: Index,
+    root: NodeId,
+    /// category id -> theme name
+    cat_theme: BTreeMap<NodeId, String>,
+    /// item id -> (category id, token set of its text)
+    items: BTreeMap<NodeId, (NodeId, BTreeSet<String>)>,
+}
+
+fn build_corpus() -> Corpus {
+    let mut rng = Lcg(42);
+    let root = NodeId::new_v7();
+    let node = |id: NodeId, name: &str, fp: String| CatalogNode {
+        path: PathBuf::from(format!("{fp}.hsht")),
+        id,
+        content_fingerprint: fp,
+        type_name: "hsht.core.entity@1".to_string(),
+        name: Some(name.to_string()),
+        relationship_count: 0,
+    };
+    let mut nodes = vec![node(root, "assets", "fp-root".to_string())];
+    let mut all_ids = vec![root];
+    let mut outgoing: Vec<(NodeId, Vec<Relationship>)> = Vec::new();
+    let mut root_rels = Vec::new();
+    let mut cat_theme = BTreeMap::new();
+    let mut items = BTreeMap::new();
+    for ci in 0..CATEGORIES {
+        let cat = NodeId::new_v7();
+        let theme = THEMES
+            .get(ci)
+            .map(|s| (*s).to_string())
+            .unwrap_or_else(|| format!("category-{ci}"));
+        cat_theme.insert(cat, theme.clone());
+        all_ids.push(cat);
+        nodes.push(node(cat, &theme, format!("fp-cat-{ci}")));
+        root_rels.push(sub(cat));
+        let mut rels = Vec::new();
+        for ij in 0..PER_CATEGORY {
+            let item = NodeId::new_v7();
+            let text = if ci < THEMES.len() {
+                format!(
+                    "{} item-{ij} {} {} {} {}",
+                    theme,
+                    rng.pick(&COLORS),
+                    rng.pick(&COLORS),
+                    rng.pick(&MATS),
+                    rng.pick(&QUALS)
+                )
+            } else {
+                format!("item-{ij} misc-{} plain", rng.next() % 13)
+            };
+            items.insert(
+                item,
+                (cat, tokenize(&text).into_iter().collect::<BTreeSet<_>>()),
+            );
+            all_ids.push(item);
+            nodes.push(node(item, &text, format!("fp-item-{ci}-{ij}")));
+            rels.push(sub(item));
+        }
+        outgoing.push((cat, rels));
+    }
+    outgoing.insert(0, (root, root_rels));
+    let mut decls = Declarations::new();
+    decls.nodes = all_ids;
+    decls.outgoing = outgoing;
+    let mut b = GraphBuilder::new();
+    b.add_declarations(&decls);
+    let graph = hsht_graph::Graph::from_snapshot(b.build());
+    let cache = std::env::temp_dir().join(format!("hsht-pwe-compare-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    std::fs::create_dir_all(&cache).unwrap();
+    Corpus {
+        index: Index {
+            catalog: Catalog {
+                version: 1,
+                source_root: PathBuf::from("."),
+                nodes,
+                errors: Vec::new(),
+            },
+            graph,
+            cache_dir: cache,
+        },
+        root,
+        cat_theme,
+        items,
+    }
+}
+
+/// Fresh index view over the same graph/catalog with its own cache root
+/// (each trained store gets an isolated sidecar).
+fn index_with_cache(corpus: &Corpus, suffix: &str) -> Index {
+    let mut idx = corpus.index.clone();
+    let cache = corpus
+        .index
+        .cache_dir
+        .join(format!("hsht-pwe-compare-{suffix}"));
+    let _ = std::fs::remove_dir_all(&cache);
+    std::fs::create_dir_all(&cache).unwrap();
+    idx.cache_dir = cache;
+    idx
+}
+
+struct Query {
+    text: String,
+    theme: String,
+    attrs: Vec<String>,
+    in_dist: bool,
+}
+
+fn eval_queries() -> Vec<Query> {
+    let attr_sets: [&[&str]; 3] = [
+        &["black", "brown", "leather"],
+        &["white", "fabric"],
+        &["premium", "metal"],
+    ];
+    let mut out = Vec::new();
+    for theme in THEMES {
+        for attrs in attr_sets {
+            out.push(Query {
+                text: format!("{} {}", theme, attrs.join(" ")),
+                theme: theme.to_string(),
+                attrs: attrs.iter().map(|s| s.to_string()).collect(),
+                in_dist: TRAIN_TOP.contains(&theme),
+            });
+        }
+    }
+    out
+}
+
+fn ground_truth(corpus: &Corpus, q: &Query) -> BTreeSet<NodeId> {
+    let need = if q.attrs.len() > 2 { 2 } else { 1 };
+    corpus
+        .items
+        .iter()
+        .filter_map(|(id, (cat, toks))| {
+            let theme_ok = corpus
+                .cat_theme
+                .get(cat)
+                .map(|t| t == &q.theme)
+                .unwrap_or(false);
+            let hits = q.attrs.iter().filter(|a| toks.contains(*a)).count();
+            if theme_ok && hits >= need {
+                Some(*id)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn target_cat(corpus: &Corpus, theme: &str) -> Option<NodeId> {
+    corpus
+        .cat_theme
+        .iter()
+        .find(|(_, t)| t.as_str() == theme)
+        .map(|(id, _)| *id)
+}
+
+fn metrics(returned: &[NodeId], relevant: &BTreeSet<NodeId>) -> (f64, f64) {
+    let hit = returned.iter().filter(|id| relevant.contains(id)).count() as f64;
+    let recall = if relevant.is_empty() {
+        1.0
+    } else {
+        hit / relevant.len() as f64
+    };
+    let precision = if returned.is_empty() {
+        0.0
+    } else {
+        hit / returned.len() as f64
+    };
+    (recall, precision)
+}
+
+// --- approach A: flat vector top-k over all digests
+fn approach_flat(
+    store: &PweStore,
+    corpus: &Corpus,
+    emb: &HashEmbedder,
+    query: &str,
+) -> Vec<NodeId> {
+    let qv = emb.embed(query);
+    let mut scored: Vec<(f32, NodeId)> = corpus
+        .index
+        .catalog
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            store
+                .snapshot()
+                .digests
+                .get(&n.id.to_string())
+                .map(|d| (cosine(&qv, &d.vec), n.id))
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.to_urn().cmp(&b.1.to_urn()))
+    });
+    scored.into_iter().take(K).map(|(_, id)| id).collect()
+}
+
+// --- approach B: query-blind BFS budget from the root (static floor)
+fn approach_static(corpus: &Corpus) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(corpus.root);
+    while let Some(n) = queue.pop_front() {
+        for e in corpus
+            .index
+            .graph
+            .get_outgoing(n, Some(RelationshipKind::Sub))
+        {
+            queue.push_back(e.target);
+        }
+        if n != corpus.root {
+            out.push(n);
+            if out.len() >= K {
+                break;
+            }
+        }
+    }
+    out
+}
+
+// --- approaches C/D: pee routing, then rank items under the chosen category
+fn approach_routed(
+    store: &PweStore,
+    corpus: &Corpus,
+    emb: &HashEmbedder,
+    q: &Query,
+) -> (Vec<NodeId>, Option<NodeId>) {
+    let res = store.route(
+        &corpus.index.graph,
+        corpus.root,
+        &q.text,
+        emb,
+        &RouteOptions::default(),
+    );
+    if res.unmatched || res.path.len() < 2 {
+        return (Vec::new(), None);
+    }
+    let cat_urn = &res.path[1];
+    let Some(cat) = corpus
+        .cat_theme
+        .keys()
+        .find(|c| c.to_urn() == *cat_urn)
+        .copied()
+    else {
+        return (Vec::new(), None);
+    };
+    let qv = emb.embed(&q.text);
+    let mut scored: Vec<(f32, NodeId)> = corpus
+        .items
+        .iter()
+        .filter(|(_, (c, _))| *c == cat)
+        .map(|(id, _)| {
+            let sim = store
+                .snapshot()
+                .digests
+                .get(&id.to_string())
+                .map(|d| cosine(&qv, &d.vec))
+                .unwrap_or(0.0);
+            (sim, *id)
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.to_urn().cmp(&b.1.to_urn()))
+    });
+    (
+        scored.into_iter().take(K).map(|(_, id)| id).collect(),
+        Some(cat),
+    )
+}
+
+#[derive(Default, Clone)]
+struct Agg {
+    recall: f64,
+    precision: f64,
+    first_hit: f64,
+    first_n: usize,
+    n: usize,
+    ms: f64,
+}
+
+type AggMap = BTreeMap<String, BTreeMap<&'static str, Agg>>;
+
+fn record(
+    agg: &mut AggMap,
+    approach: &str,
+    split: &'static str,
+    returned: &[NodeId],
+    relevant: &BTreeSet<NodeId>,
+    first_hit: Option<bool>,
+    ms: f64,
+) {
+    let (recall, precision) = metrics(returned, relevant);
+    for bucket in ["all", split] {
+        let e = agg
+            .entry(approach.to_string())
+            .or_default()
+            .entry(bucket)
+            .or_default();
+        e.recall += recall;
+        e.precision += precision;
+        e.n += 1;
+        e.ms += ms;
+        if let Some(hit) = first_hit {
+            e.first_hit += if hit { 1.0 } else { 0.0 };
+            e.first_n += 1;
+        }
+    }
+}
+
+fn tier(i: u64) -> EvalSource {
+    match i % 3 {
+        0 => EvalSource::User,
+        1 => EvalSource::Outcome,
+        _ => EvalSource::Agent,
+    }
+}
+
+fn themed_cat(corpus: &Corpus, theme: &str) -> NodeId {
+    target_cat(corpus, theme).unwrap_or(corpus.root)
+}
+
+/// Biased theme sampler shared by both training regimes (60% backpack,
+/// 20% handbag, 20% uniform over themes).
+fn sample_theme(rng: &mut Lcg) -> &'static str {
+    let pick = rng.next() % 100;
+    if pick < 60 {
+        "backpack"
+    } else if pick < 80 {
+        "handbag"
+    } else {
+        THEMES[(rng.next() as usize) % THEMES.len()]
+    }
+}
+
+/// D+ regime: positive-only events straight at the true category.
+fn train_positive_only(store: &mut PweStore, corpus: &Corpus) {
+    let mut rng = Lcg(7);
+    for i in 0..TRAIN_EVENTS as u64 {
+        let theme = sample_theme(&mut rng);
+        let cat = themed_cat(corpus, theme);
+        store
+            .record_event(RouteEventDraft {
+                query: format!("{theme} history"),
+                hops: vec![(corpus.root, cat)],
+                eval: 1.0,
+                source: tier(i),
+            })
+            .unwrap();
+    }
+    let rep = store.apply_pending().unwrap();
+    assert_eq!(rep.applied, TRAIN_EVENTS);
+}
+
+/// D± regime: on-policy — route with the *current* store, evaluate the
+/// landed category against the query's true theme (10% feedback noise),
+/// record. Applies run periodically during training (as a plugin/worker
+/// pair would), so later routes see evolved weights — true feedback loop,
+/// not a batch simulation.
+fn train_on_policy(store: &mut PweStore, corpus: &Corpus, emb: &HashEmbedder) {
+    let mut rng = Lcg(11);
+    let gen_before = store.generation();
+    let attr_sets: [&str; 3] = ["black brown leather", "white fabric", "premium metal"];
+    for i in 0..TRAIN_EVENTS as u64 {
+        let theme = sample_theme(&mut rng);
+        let attrs = attr_sets[(rng.next() as usize) % attr_sets.len()];
+        let qtext = format!("{theme} {attrs}");
+        let res = store.route(
+            &corpus.index.graph,
+            corpus.root,
+            &qtext,
+            emb,
+            &RouteOptions::default(),
+        );
+        if res.unmatched || res.path.len() < 2 {
+            continue;
+        }
+        let landed_urn = &res.path[1];
+        let landed = corpus
+            .cat_theme
+            .keys()
+            .find(|c| c.to_urn() == *landed_urn)
+            .copied();
+        let correct = landed == target_cat(corpus, theme);
+        let mut eval = if correct { 1.0 } else { -1.0 };
+        if rng.next().is_multiple_of(10) {
+            eval = -eval; // 10% feedback noise
+        }
+        if let Some(cat) = landed {
+            store
+                .record_event(RouteEventDraft {
+                    query: qtext,
+                    hops: vec![(corpus.root, cat)],
+                    eval,
+                    source: tier(i),
+                })
+                .unwrap();
+            if (i + 1).is_multiple_of(25) {
+                store.apply_pending().unwrap();
+            }
+        }
+    }
+    store.apply_pending().unwrap();
+    assert!(
+        store.generation() > gen_before,
+        "on-policy training must publish generations"
+    );
+}
+
+fn eval_routed_phase(
+    agg: &mut AggMap,
+    store: &PweStore,
+    corpus: &Corpus,
+    emb: &HashEmbedder,
+    queries: &[Query],
+    approach: &str,
+) {
+    for q in queries {
+        let rel = ground_truth(corpus, q);
+        let split: &'static str = if q.in_dist { "in-dist" } else { "ood" };
+        let target = target_cat(corpus, &q.theme);
+        let t0 = Instant::now();
+        let (ret, chosen) = approach_routed(store, corpus, emb, q);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        record(agg, approach, split, &ret, &rel, Some(chosen == target), ms);
+    }
+}
+
+fn main() {
+    let json_out = std::env::args().any(|a| a == "--json");
+    let corpus = build_corpus();
+    let emb = HashEmbedder::default();
+    let queries = eval_queries();
+
+    // Shared digests (identical for every approach): refresh once on the
+    // base store; trained stores are opened on cloned indexes sharing the
+    // same catalog/graph but isolated sidecars.
+    let mut base = PweStore::open(&corpus.index.cache_dir).unwrap();
+    base.refresh_digests(&corpus.index, &emb).unwrap();
+
+    let mut agg: AggMap = BTreeMap::new();
+
+    // Phase 1: A (flat), B (static), C (routed, uniform priors).
+    for q in &queries {
+        let rel = ground_truth(&corpus, q);
+        let split: &'static str = if q.in_dist { "in-dist" } else { "ood" };
+        let target = target_cat(&corpus, &q.theme);
+
+        let t0 = Instant::now();
+        let ret_a = approach_flat(&base, &corpus, &emb, &q.text);
+        let ms_a = t0.elapsed().as_secs_f64() * 1000.0;
+        let first_a = ret_a.first().map(|top| {
+            Some(*top) == target
+                || corpus
+                    .items
+                    .get(top)
+                    .map(|(c, _)| *c == target.unwrap_or(corpus.root))
+                    .unwrap_or(false)
+        });
+        record(&mut agg, "A flat", split, &ret_a, &rel, first_a, ms_a);
+
+        let t0 = Instant::now();
+        let ret_b = approach_static(&corpus);
+        let ms_b = t0.elapsed().as_secs_f64() * 1000.0;
+        record(&mut agg, "B static", split, &ret_b, &rel, None, ms_b);
+    }
+    eval_routed_phase(&mut agg, &base, &corpus, &emb, &queries, "C routed-uniform");
+
+    // Phase 2a: D+ positive-only training on its own store.
+    let idx_pos = index_with_cache(&corpus, "pos");
+    let mut store_pos = PweStore::open(&idx_pos.cache_dir).unwrap();
+    store_pos.refresh_digests(&idx_pos, &emb).unwrap();
+    train_positive_only(&mut store_pos, &corpus);
+    eval_routed_phase(
+        &mut agg,
+        &store_pos,
+        &corpus,
+        &emb,
+        &queries,
+        "D+ routed-pos",
+    );
+
+    // Phase 2b: D± on-policy training on its own store.
+    let idx_onp = index_with_cache(&corpus, "onp");
+    let mut store_onp = PweStore::open(&idx_onp.cache_dir).unwrap();
+    store_onp.refresh_digests(&idx_onp, &emb).unwrap();
+    train_on_policy(&mut store_onp, &corpus, &emb);
+    eval_routed_phase(
+        &mut agg,
+        &store_onp,
+        &corpus,
+        &emb,
+        &queries,
+        "D± routed-onpolicy",
+    );
+
+    if json_out {
+        let mut rows = Vec::new();
+        for (approach, splits) in &agg {
+            for (split, a) in splits {
+                let first_hit = if a.first_n > 0 {
+                    json!(a.first_hit / a.first_n as f64)
+                } else {
+                    serde_json::Value::Null
+                };
+                rows.push(json!({
+                    "approach": approach,
+                    "split": split,
+                    "n": a.n,
+                    "recall_at_k": a.recall / a.n.max(1) as f64,
+                    "precision_at_k": a.precision / a.n.max(1) as f64,
+                    "first_hit": first_hit,
+                    "avg_ms": a.ms / a.n.max(1) as f64,
+                }));
+            }
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "k": K,
+                "rows": rows,
+                "generations": {
+                    "C": base.generation(),
+                    "D+": store_pos.generation(),
+                    "D±": store_onp.generation(),
+                }
+            }))
+            .unwrap()
+        );
+    } else {
+        println!("routing compare (K={K}, synthetic ground truth, HashEmbedder stub)");
+        println!(
+            "{:<18} {:>8} {:>5} {:>7} {:>7} {:>10} {:>9}",
+            "approach", "split", "n", "R@10", "P@10", "first-hit", "avg ms"
+        );
+        for (approach, splits) in &agg {
+            for split in ["all", "in-dist", "ood"] {
+                let Some(a) = splits.get(split) else { continue };
+                let first = if a.first_n > 0 {
+                    format!("{:.2}", a.first_hit / a.first_n as f64)
+                } else {
+                    "—".to_string()
+                };
+                println!(
+                    "{:<18} {:>8} {:>5} {:>7.3} {:>7.3} {:>10} {:>9.3}",
+                    approach,
+                    split,
+                    a.n,
+                    a.recall / a.n.max(1) as f64,
+                    a.precision / a.n.max(1) as f64,
+                    first,
+                    a.ms / a.n.max(1) as f64
+                );
+            }
+        }
+    }
+}
