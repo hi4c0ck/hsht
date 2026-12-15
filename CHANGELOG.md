@@ -26,6 +26,9 @@ independently of the format version.
   `benchmarks/results-pwe-0.2.0.md` — measured mechanics (hot path fine at
   100k nodes) and the honestly recorded JSON-snapshot scale wall (349 MB at
   100k nodes; binary snapshot format deferred with the SQLite item).
+  `routing_compare` gained scale/depth/poison variants
+  (`--depth/--categories/--per-category/--poison`); presentation-ready
+  headline numbers in `benchmarks/presentation-summary.md`.
 
 ## [0.2.0] — 2026-12-12
 

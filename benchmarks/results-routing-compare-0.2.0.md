@@ -312,3 +312,38 @@ Reading:
   sink category) — it measures feedback-driven distrust in its cleanest
   form, not real-world noise. Training hops are root-only (see depth
   note). Stub embedder throughout.
+
+## Addendum 6 — scale series (2026-12-15)
+
+Presentation-load runs, each series ≤5 min wall (measured per run).
+`--categories/--per-category` parameterize the corpus; depth-2
+defaults reproduce prior runs bit-for-bit on quality metrics.
+
+**Large (50×100, ~5k nodes, depth 2, 37 s):** C R@10 0.375 / P@10
+0.979 / hit 1.00 @0.66 ms vs A flat 0.268 / 0.704 @10.8 ms. Learned
+monotonic in δ again (δ=0.02 ≈ C parity 0.363; δ=0.1 collapses to
+0.149). (Recall ceilings differ by scale — relevant sets grow with
+per-category count; P@10 is the scale-robust metric.)
+
+**Wide root (500×20, fan-out 500, ~10.5k nodes, 101 s):** C R@10
+0.936 / hit 1.00 @1.6 ms vs A flat 0.707 / 0.67 @17.7 ms. Learned
+degrades with δ over the wide root (δ=0.02: 0.704, δ=0.1: 0.351) —
+the wide-root case is where the uniform default matters most;
+exploration keeps in-dist perfect at every δ.
+
+**Poison at depth 4 (18 s):** C collapses (0.029 R@10, hit 0.12);
+D± δ=0.02 fully recovers to clean-depth4 levels (0.454 R@10,
+hit 1.00 ≈ C-clean 0.457/0.96).
+
+**Attempted-and-abandoned scale (100×200, ~20k nodes):** killed at
+>400 s — publish serialization dominates (~59 publishes of a ~68 MB
+pretty-JSON snapshot across training stores). Recorded as measured
+evidence for the binary-snapshot item, not as a result row. The
+5-minute series budget is what bounds honest scale here.
+
+Reading: routing quality is scale-robust in the ranges that fit the
+budget (C ≈ ceiling at 5k and wide-root; mild depth decay); the
+binding constraint at scale is the cold-path publish wall, not route
+latency (pee_bench rerun same day: 4.9 ms route avg @101k nodes,
+apply dominated by serialization). Presentation-ready headline
+numbers are collected in `benchmarks/presentation-summary.md`.
